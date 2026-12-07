@@ -1,0 +1,37 @@
+
+name: Tamil Visual Assets Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install requests pillow
+
+      - name: Download visual assets
+        run: |
+          python app/visual_assets.py
+
+      - name: Generate subtitles
+        run: |
+          python app/subtitles.py
+
+      - name: Save visual assets and subtitles
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-visual-test
+          path: output/
+          retention-days: 7
