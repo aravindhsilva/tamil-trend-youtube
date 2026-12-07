@@ -1,0 +1,8 @@
+.env
+*.json
+!data/used_topics.json
+client_secret*.json
+token*.json
+output/
+work/
+__pycache__/
