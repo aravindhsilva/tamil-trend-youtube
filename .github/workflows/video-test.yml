@@ -1,40 +1,50 @@
 
-name: Tamil Cinematic Video Test
+name: Tamil Phase 6 Video Test
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   render:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
       - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
           pip install pillow edge-tts
 
-      - name: Generate cinematic video
-        run: |
-          python app/video_test.py
+      - name: Generate visual assets
+        run: python app/visual_assets.py
 
-      - name: Upload MP4 artifact
+      - name: Render Tamil video
+        run: python app/video_test.py
+
+      - name: Upload video and subtitles
         uses: actions/upload-artifact@v4
         with:
-          name: tamil-cinematic-video-test
-          path: output/tamil_video_test.mp4
+          name: tamil-phase6-video
+          path: |
+            output/phase6_tamil_video.mp4
+            output/tamil_narration.mp3
+            output/tamil_subtitles.srt
+            output/assets/attribution.txt
           if-no-files-found: error
           retention-days: 7
