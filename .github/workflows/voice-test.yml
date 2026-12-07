@@ -1,0 +1,35 @@
+
+name: Tamil Voice Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  voice-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Edge TTS
+        run: |
+          python -m pip install --upgrade pip
+          pip install edge-tts
+
+      - name: Generate Tamil narration
+        run: |
+          python app/voice_test.py
+
+      - name: Save voice test
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-voice-test
+          path: output/tamil_voice_test.mp3
+          if-no-files-found: error
+          retention-days: 7
