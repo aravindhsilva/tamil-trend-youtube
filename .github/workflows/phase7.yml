@@ -1,0 +1,46 @@
+
+name: Tamil Phase 7 Cinematic Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow edge-tts
+
+      - name: Generate cinematic video
+        run: python app/phase7_video.py
+
+      - name: Upload Phase 7 output
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-phase7-cinematic-test
+          path: |
+            output/phase7/phase7_cinematic_test.mp4
+            output/phase7/tamil_narration.m4a
+            output/phase7/tamil_subtitles.srt
+          if-no-files-found: error
+          retention-days: 7
