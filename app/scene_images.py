@@ -38,17 +38,21 @@ def clean_text(value):
     return re.sub(r"\s+", " ", html.unescape(value)).strip()
 
 
-def get_scene_query(scene):
-    fields = [
-        scene.get("visual_prompt", ""),
-        scene.get("image_prompt", ""),
-        scene.get("visual", ""),
-        scene.get("description", ""),
-        scene.get("scene_title", ""),
-        scene.get("title", ""),
-    ]
 
-    combined = " ".join(str(x) for x in fields if x)
+def get_scene_query(scene):
+    visual_prompt = scene.get("visual_prompt_english", "")
+
+    if not visual_prompt:
+        visual_prompt = (
+            scene.get("visual_prompt", "")
+            or scene.get("image_prompt", "")
+            or scene.get("visual", "")
+            or scene.get("description", "")
+        )
+
+    scene_title = scene.get("scene_title", "")
+
+    combined = f"{scene_title} {visual_prompt}"
 
     combined = re.sub(
         r"[^a-zA-Z0-9 ]",
@@ -60,7 +64,8 @@ def get_scene_query(scene):
         "cinematic", "realistic", "dramatic",
         "lighting", "camera", "shot", "wide",
         "angle", "high", "quality", "4k",
-        "detailed", "beautiful", "scene"
+        "detailed", "beautiful", "scene",
+        "render", "resolution", "movie"
     }
 
     words = [
@@ -68,12 +73,13 @@ def get_scene_query(scene):
         if word.lower() not in stop_words
     ]
 
-    query = " ".join(words[:9])
+    query = " ".join(words[:14])
 
     if not query:
-        query = str(scene.get("title", "Indian fantasy landscape"))
+        query = "Indian fantasy ancient temple landscape"
 
     return query
+
 
 
 def license_is_allowed(license_name):
