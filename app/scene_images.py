@@ -97,6 +97,7 @@ def license_is_allowed(license_name):
     return any(item in name for item in ALLOWED_LICENSES)
 
 
+
 def search_commons(query):
     params = {
         "action": "query",
@@ -110,6 +111,8 @@ def search_commons(query):
         "iiurlwidth": 1920,
     }
 
+    print("DEBUG search query:", query)
+
     response = SESSION.get(
         API_URL,
         params=params,
@@ -119,9 +122,17 @@ def search_commons(query):
 
     data = response.json()
 
+    print("DEBUG API response keys:", list(data.keys()))
+
     pages = data.get("query", {}).get("pages", {})
 
+    print("DEBUG search results:", len(pages))
+
+    if not pages:
+        print("DEBUG API response:", data)
+
     return list(pages.values())
+
 
 
 def get_metadata(page):
