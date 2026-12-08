@@ -1,0 +1,52 @@
+
+name: Phase 9 - Tamil Video Production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  produce-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow edge-tts requests
+
+      - name: Check Phase 8 story
+        run: |
+          test -f output/story/story.json
+          python -c "import json; s=json.load(open('output/story/story.json', encoding='utf-8')); print('Scenes:', len(s['scenes']))"
+
+      - name: Generate Tamil video
+        run: |
+          python app/phase9_video.py
+
+      - name: Upload finished Tamil video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-phase9-video
+          path: |
+            output/phase9/tamil_fantasy_movie.mp4
+            output/phase9/tamil_subtitles.srt
+          if-no-files-found: warn
+          retention-days: 7
