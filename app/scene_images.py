@@ -38,47 +38,50 @@ def clean_text(value):
     return re.sub(r"\s+", " ", html.unescape(value)).strip()
 
 
-
 def get_scene_query(scene):
-    visual_prompt = scene.get("visual_prompt_english", "")
-
-    if not visual_prompt:
-        visual_prompt = (
-            scene.get("visual_prompt", "")
-            or scene.get("image_prompt", "")
-            or scene.get("visual", "")
-            or scene.get("description", "")
-        )
-
-    scene_title = scene.get("scene_title", "")
-
-    combined = f"{scene_title} {visual_prompt}"
-
-    combined = re.sub(
-        r"[^a-zA-Z0-9 ]",
-        " ",
-        combined
+    prompt = (
+        scene.get("visual_prompt_english", "")
+        or scene.get("visual_prompt", "")
+        or scene.get("image_prompt", "")
+        or scene.get("description", "")
     )
+
+    title = (
+        scene.get("scene_title", "")
+        or scene.get("title", "")
+    )
+
+    combined = f"{title} {prompt}".lower()
 
     stop_words = {
         "cinematic", "realistic", "dramatic",
         "lighting", "camera", "shot", "wide",
         "angle", "high", "quality", "4k",
         "detailed", "beautiful", "scene",
-        "render", "resolution", "movie"
+        "low", "medium", "3d", "inside",
+        "outside", "character", "kavin",
+        "style", "render", "resolution",
+        "depth", "focus", "movie", "image",
+        "visual", "prompt", "background"
     }
 
+    words = re.findall(r"[a-zA-Z]+", combined)
+
     words = [
-        word for word in combined.split()
-        if word.lower() not in stop_words
+        word for word in words
+        if word not in stop_words and len(word) > 2
     ]
 
-    query = " ".join(words[:14])
+    # Keep the main searchable subjects, not the full story prompt.
+    query = " ".join(words[:5])
 
     if not query:
-        query = "Indian fantasy ancient temple landscape"
+        query = "Indian ancient temple landscape"
 
     return query
+
+
+
 
 
 
