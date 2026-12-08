@@ -38,52 +38,6 @@ def clean_text(value):
     return re.sub(r"\s+", " ", html.unescape(value)).strip()
 
 
-def get_scene_query(scene):
-    prompt = (
-        scene.get("visual_prompt_english", "")
-        or scene.get("visual_prompt", "")
-        or scene.get("image_prompt", "")
-        or scene.get("description", "")
-    )
-
-    title = (
-        scene.get("scene_title", "")
-        or scene.get("title", "")
-    )
-
-    combined = f"{title} {prompt}".lower()
-
-    stop_words = {
-        "cinematic", "realistic", "dramatic",
-        "lighting", "camera", "shot", "wide",
-        "angle", "high", "quality", "4k",
-        "detailed", "beautiful", "scene",
-        "low", "medium", "3d", "inside",
-        "outside", "character", "kavin",
-        "style", "render", "resolution",
-        "depth", "focus", "movie", "image",
-        "visual", "prompt", "background"
-    }
-
-    words = re.findall(r"[a-zA-Z]+", combined)
-
-    words = [
-        word for word in words
-        if word not in stop_words and len(word) > 2
-    ]
-
-    # Keep the main searchable subjects, not the full story prompt.
-    query = " ".join(words[:5])
-
-    if not query:
-        query = "Indian ancient temple landscape"
-
-    return query
-
-
-
-
-
 
 def license_is_allowed(license_name):
     name = license_name.lower().strip()
@@ -96,6 +50,41 @@ def license_is_allowed(license_name):
 
     return any(item in name for item in ALLOWED_LICENSES)
 
+
+def get_scene_query(scene):
+    title = scene.get("title", "")
+
+    prompt = scene.get("visual_prompt_english", "")
+
+    # Use short, concrete keywords instead of a long cinematic prompt.
+    text = f"{title} {prompt}".lower()
+
+    replacements = {
+        "cozy cluttered antique workshop": "antique workshop",
+        "mysterious ancient temple": "ancient temple",
+        "misty hill station village": "mountain village",
+        "cinematic lighting": "",
+        "wide angle shot": "",
+        "camera movement": "",
+        "highly detailed": "",
+        "photorealistic": "",
+        "cinematic": "",
+        "dramatic": "",
+    }
+
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+
+    words = text.split()
+
+    # Remove duplicate words and keep a short search phrase.
+    keywords = []
+    for word in words:
+        word = word.strip(".,!?;:")
+        if word and word not in keywords:
+            keywords.append(word)
+
+    return " ".join(keywords[:4])
 
 
 def search_commons(query):
