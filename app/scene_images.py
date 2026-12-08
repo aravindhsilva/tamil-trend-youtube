@@ -102,7 +102,7 @@ def search_commons(query):
         "action": "query",
         "format": "json",
         "generator": "search",
-        "gsrsearch": query",
+        "gsrsearch": query,
         "gsrnamespace": 6,
         "gsrlimit": 50,
         "prop": "imageinfo",
