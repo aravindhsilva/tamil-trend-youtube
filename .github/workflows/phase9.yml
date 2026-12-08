@@ -31,9 +31,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install pillow edge-tts requests
 
-      - name: Check Phase 8 story
+      - name: Generate Tamil story
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python app/story_test.py
+
+      - name: Check generated story
         run: |
           test -f output/story/story.json
+          test -f output/story/story_tamil.txt
           python -c "import json; s=json.load(open('output/story/story.json', encoding='utf-8')); print('Scenes:', len(s['scenes']))"
 
       - name: Generate Tamil video
