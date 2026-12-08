@@ -1,0 +1,52 @@
+
+name: Phase 11 - Scene Image Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow requests google-genai
+
+      - name: Generate Tamil story
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python app/story_test.py
+
+      - name: Download scene images
+        run: |
+          python app/scene_images.py
+
+      - name: Verify downloaded images
+        run: |
+          python -c "import json; m=json.load(open('output/scene_images/manifest.json', encoding='utf-8')); print('Images downloaded:', len(m)); assert len(m) == 20, 'Expected 20 images'"
+
+      - name: Save image collection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-scene-images-test
+          path: |
+            output/scene_images/
+            output/story/story.json
+          if-no-files-found: warn
+          retention-days: 7
