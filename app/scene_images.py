@@ -4,7 +4,6 @@ import re
 import time
 import html
 from pathlib import Path
-from urllib.parse import urlparse
 
 import requests
 from PIL import Image
@@ -56,16 +55,18 @@ def clean_text(value):
 def license_is_allowed(license_name):
 
     name = clean_text(license_name).lower()
+
     name = name.replace("–", "-").replace("—", "-")
     name = re.sub(r"\s+", " ", name).strip()
 
     if not name:
         return False
 
-    # Explicitly reject non-commercial and no-derivatives licenses.
+    # Reject non-commercial licenses.
     if re.search(r"\bnon[- ]?commercial\b", name):
         return False
 
+    # Reject no-derivatives licenses.
     if re.search(r"\bno[- ]?derivatives\b", name):
         return False
 
@@ -73,12 +74,11 @@ def license_is_allowed(license_name):
     if re.match(r"^cc0(?:\s|$)", name):
         return True
 
-    # Accept CC BY and CC BY-SA only.
-    # The boundary prevents CC BY-NC and CC BY-ND from passing.
+    # Accept CC BY and CC BY-SA.
     if re.match(r"^cc[- ]by(?:-sa)?(?:\s|$)", name):
         return True
 
-    # Accept public domain.
+    # Accept Public Domain.
     if re.match(r"^public domain(?:\s|$)", name):
         return True
 
@@ -86,7 +86,7 @@ def license_is_allowed(license_name):
 
 
 # ==================================================
-# SCENE SEARCH QUERY
+# SCENE KEYWORD EXTRACTION
 # ==================================================
 
 def get_scene_query(scene):
@@ -98,11 +98,17 @@ def get_scene_query(scene):
 
     remove_terms = [
         "eye-level shot",
+        "eye level shot",
+        "eye-level",
+        "eye level",
         "low angle shot",
         "high angle shot",
         "wide angle shot",
         "close-up shot",
         "medium shot",
+        "close up",
+        "camera angle",
+        "camera movement",
         "3d",
         "hyper-realistic",
         "photorealistic",
@@ -126,7 +132,8 @@ def get_scene_query(scene):
     stop_words = {
         "the", "a", "an", "and", "with", "in", "of",
         "on", "at", "to", "from", "is", "are", "filled",
-        "showing", "scene", "image", "view"
+        "showing", "scene", "image", "view", "near",
+        "under", "over", "inside", "outside"
     }
 
     keywords = []
@@ -143,59 +150,131 @@ def get_scene_query(scene):
 
 
 # ==================================================
-# WIKIMEDIA COMMONS IMAGE SEARCH
+# SEARCH QUERY VARIATIONS
+# ==================================================
+
+def build_search_queries(query):
+
+    words = query.split()
+
+    queries = [
+        query
+    ]
+
+    # Try the main subject at the end.
+    if len(words) >= 2:
+        queries.append(" ".join(words[-2:]))
+
+    # Try the first two keywords.
+    if len(words) >= 2:
+        queries.append(" ".join(words[:2]))
+
+    # Try individual keywords.
+    for word in words:
+        if len(word) >= 4:
+            queries.append(word)
+
+    # Remove duplicate and empty searches.
+    queries = list(dict.fromkeys(
+        q.strip() for q in queries if q.strip()
+    ))
+
+    return queries
+
+
+# ==================================================
+# WIKIMEDIA COMMONS SEARCH
 # ==================================================
 
 def search_commons(query):
 
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
+    search_queries = build_search_queries(query)
 
-        # Important: restrict search to bitmap files.
-        "gsrsearch": f"filetype:bitmap {query}",
+    all_pages = []
+    seen_titles = set()
 
-        "gsrnamespace": 6,
-        "gsrlimit": 50,
+    for search_query in search_queries:
 
-        "prop": "imageinfo",
-        "iiprop": "url|size|mime|extmetadata",
-        "iiurlwidth": 1920,
-    }
+        print("\nDEBUG search query:", search_query)
 
-    print("DEBUG search query:", query)
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
 
-    response = SESSION.get(
-        API_URL,
-        params=params,
-        timeout=45
+            # Search bitmap files, not PDF documents.
+            "gsrsearch": f"filetype:bitmap {search_query}",
+
+            "gsrnamespace": 6,
+            "gsrlimit": 50,
+
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": 1920,
+        }
+
+        try:
+
+            response = SESSION.get(
+                API_URL,
+                params=params,
+                timeout=45
+            )
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            pages = data.get(
+                "query", {}
+            ).get(
+                "pages", {}
+            )
+
+            print(
+                "DEBUG results:",
+                len(pages)
+            )
+
+            for page in pages.values():
+
+                title = page.get("title", "")
+
+                if title not in seen_titles:
+
+                    seen_titles.add(title)
+                    all_pages.append(page)
+
+                    info = page.get(
+                        "imageinfo", [{}]
+                    )[0]
+
+                    print(
+                        "FOUND:",
+                        title,
+                        "| MIME:",
+                        info.get("mime")
+                    )
+
+            # Stop searching if we have enough candidates.
+            if len(all_pages) >= 50:
+                break
+
+        except requests.RequestException as error:
+
+            print(
+                "SEARCH ERROR:",
+                error
+            )
+
+        time.sleep(0.5)
+
+    print(
+        "\nTOTAL UNIQUE CANDIDATES:",
+        len(all_pages)
     )
 
-    response.raise_for_status()
-
-    data = response.json()
-
-    pages = data.get(
-        "query", {}
-    ).get(
-        "pages", {}
-    )
-
-    print("DEBUG search results:", len(pages))
-
-    for page in pages.values():
-
-        info = page.get("imageinfo", [{}])[0]
-
-        print(
-            "FOUND:",
-            page.get("title"),
-            "| MIME:",
-            info.get("mime")
-        )
-
-    return list(pages.values())
+    return all_pages
 
 
 # ==================================================
@@ -204,11 +283,11 @@ def search_commons(query):
 
 def get_metadata(page):
 
-    info = page.get(
+    image_info = page.get(
         "imageinfo", [{}]
     )[0]
 
-    metadata = info.get(
+    metadata = image_info.get(
         "extmetadata", {}
     )
 
@@ -222,25 +301,28 @@ def get_metadata(page):
 
     return {
         "title": page.get("title", ""),
-        "author": field("Artist") or info.get("user", "Unknown"),
+        "author": field("Artist") or image_info.get("user", "Unknown"),
         "license": field("LicenseShortName"),
         "license_url": field("LicenseUrl"),
         "description": field("ImageDescription"),
-        "source_url": info.get("descriptionurl", ""),
-        "download_url": info.get("thumburl") or info.get("url", ""),
-        "mime": info.get("mime", ""),
-        "width": info.get("width", 0),
-        "height": info.get("height", 0),
+        "source_url": image_info.get("descriptionurl", ""),
+        "download_url": (
+            image_info.get("thumburl")
+            or image_info.get("url", "")
+        ),
+        "mime": image_info.get("mime", ""),
+        "width": image_info.get("width", 0),
+        "height": image_info.get("height", 0),
     }
 
 
 # ==================================================
-# IMAGE DOWNLOAD AND VALIDATION
+# IMAGE DOWNLOAD
 # ==================================================
 
 def download_image(metadata, destination):
 
-    url = metadata["download_url"]
+    url = metadata.get("download_url", "")
 
     if not url:
         print("REJECTED: Missing download URL")
@@ -255,23 +337,108 @@ def download_image(metadata, destination):
 
         response.raise_for_status()
 
-        destination.write_bytes(
-            response.content
-        )
+        # Open and validate the actual downloaded image.
+        from io import BytesIO
 
-        with Image.open(destination) as image:
+        image_data = BytesIO(response.content)
+
+        with Image.open(image_data) as image:
 
             image.verify()
+
+        # Reopen and convert to JPEG.
+        image_data.seek(0)
+
+        with Image.open(image_data) as image:
+
+            image = image.convert("RGB")
+
+            image.save(
+                destination,
+                format="JPEG",
+                quality=92,
+                optimize=True
+            )
+
+        print(
+            "IMAGE SAVED:",
+            destination
+        )
 
         return True
 
     except Exception as error:
 
-        print("DOWNLOAD ERROR:", error)
+        print(
+            "DOWNLOAD ERROR:",
+            error
+        )
 
         destination.unlink(missing_ok=True)
 
         return False
+
+
+# ==================================================
+# IMAGE CANDIDATE VALIDATION
+# ==================================================
+
+def validate_candidate(metadata, used_titles):
+
+    print(
+        "\nCHECK:",
+        metadata["title"],
+        "| License:", metadata["license"],
+        "| MIME:", metadata["mime"],
+        "| Size:",
+        metadata["width"],
+        "x",
+        metadata["height"]
+    )
+
+    # License validation.
+    if not license_is_allowed(metadata["license"]):
+
+        print("REJECTED: License")
+        return False
+
+    # Image format validation.
+    if metadata["mime"] not in (
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+    ):
+
+        print("REJECTED: MIME type")
+        return False
+
+    # Resolution validation.
+    if (
+        metadata["width"] < MIN_WIDTH
+        or metadata["height"] < MIN_HEIGHT
+    ):
+
+        print("REJECTED: Resolution")
+        return False
+
+    # Duplicate validation.
+    if metadata["title"] in used_titles:
+
+        print("REJECTED: Duplicate image")
+        return False
+
+    # Download URL validation.
+    if not metadata["download_url"]:
+
+        print("REJECTED: Missing download URL")
+        return False
+
+    print(
+        "ACCEPTED:",
+        metadata["title"]
+    )
+
+    return True
 
 
 # ==================================================
@@ -310,10 +477,13 @@ def main():
 
     used_titles = set()
 
+    print("====================================")
+    print("TAMIL SCENE IMAGE DOWNLOADER")
     print("Total scenes:", len(scenes))
+    print("====================================")
 
     # ==================================================
-    # PROCESS ALL SCENES
+    # PROCESS EACH SCENE
     # ==================================================
 
     for index, scene in enumerate(
@@ -324,76 +494,33 @@ def main():
         query = get_scene_query(scene)
 
         print(
-            f"\nSearching scene {index}/{len(scenes)}: {query}"
+            f"\n\nSEARCHING SCENE {index}/{len(scenes)}"
         )
+
+        print("Scene query:", query)
 
         candidates = search_commons(query)
 
         selected = None
 
         # ==================================================
-        # CHECK EACH SEARCH RESULT
+        # CHECK CANDIDATES
         # ==================================================
 
         for page in candidates:
 
             metadata = get_metadata(page)
 
-            print(
-                "\nCHECK:",
-                metadata["title"],
-                "| License:", metadata["license"],
-                "| MIME:", metadata["mime"],
-                "| Size:",
-                metadata["width"],
-                "x",
-                metadata["height"]
-            )
-
-            # Check license.
-            if not license_is_allowed(
-                metadata["license"]
+            if validate_candidate(
+                metadata,
+                used_titles
             ):
 
-                print("REJECTED: License")
-                continue
-
-            # Check image format.
-            if metadata["mime"] not in (
-                "image/jpeg",
-                "image/png",
-                "image/webp",
-            ):
-
-                print("REJECTED: MIME type")
-                continue
-
-            # Check image resolution.
-            if (
-                metadata["width"] < MIN_WIDTH
-                or metadata["height"] < MIN_HEIGHT
-            ):
-
-                print("REJECTED: Resolution")
-                continue
-
-            # Avoid duplicate images.
-            if metadata["title"] in used_titles:
-
-                print("REJECTED: Duplicate image")
-                continue
-
-            selected = metadata
-
-            print(
-                "ACCEPTED:",
-                metadata["title"]
-            )
-
-            break
+                selected = metadata
+                break
 
         # ==================================================
-        # HANDLE MISSING IMAGE
+        # HANDLE NO IMAGE
         # ==================================================
 
         if not selected:
@@ -401,7 +528,8 @@ def main():
             raise RuntimeError(
                 f"No suitable licensed image found for scene {index}. "
                 f"Search query: {query}. "
-                "Review the search and rejection messages."
+                "All alternative searches were exhausted. "
+                "Review the DEBUG and REJECTED messages."
             )
 
         # ==================================================
@@ -418,12 +546,16 @@ def main():
         ):
 
             raise RuntimeError(
-                f"Could not download valid image for scene {index}"
+                f"Could not download image for scene {index}"
             )
 
         used_titles.add(
             selected["title"]
         )
+
+        # ==================================================
+        # MANIFEST ENTRY
+        # ==================================================
 
         selected["scene_number"] = index
         selected["search_query"] = query
@@ -445,7 +577,8 @@ def main():
             f"------------------------------"
         )
 
-        print("\nDownloaded:", destination)
+        print("\nSCENE COMPLETED:", index)
+        print("Image:", destination)
         print("License:", selected["license"])
 
         time.sleep(1)
@@ -473,14 +606,17 @@ def main():
     )
 
     # ==================================================
-    # COMPLETE
+    # FINAL RESULT
     # ==================================================
 
     print("\n====================================")
     print("IMAGE COLLECTION COMPLETE")
-    print("Images:", len(manifest))
+    print("====================================")
+
+    print("Total images:", len(manifest))
     print("Manifest:", MANIFEST_FILE)
     print("Attribution:", ATTRIBUTION_FILE)
+
     print("====================================")
 
 
