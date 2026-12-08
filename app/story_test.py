@@ -91,18 +91,22 @@ Requirements:
 
 1. Create exactly 20 scenes.
 2. Write all narration in natural spoken Tamil.
-3. Each scene should have approximately 30 to 45 Tamil words
+3. Each scene should have approximately 50 to 60 Tamil words
    of narration.
-4. The complete story must have a beginning, mystery,
+4. The complete Tamil narration must contain approximately
+   1000 to 1200 words.
+5. Each scene must contain meaningful dialogue or narration.
+   Avoid unnecessary repetition and filler.
+6. The complete story must have a beginning, mystery,
    suspense, climax and satisfying ending.
-5. Keep character names and appearances consistent.
-6. Do not copy existing movies, stories or copyrighted characters.
-7. Visual prompts must be in English.
-8. Visual prompts should describe cinematic realistic 3D scenes,
+7. Keep character names and appearances consistent.
+8. Do not copy existing movies, stories or copyrighted characters.
+9. Visual prompts must be in English.
+10. Visual prompts should describe cinematic realistic 3D scenes,
    camera angle, lighting, environment and character appearance.
-9. Sound design should describe suitable background sounds
+11. Sound design should describe suitable background sounds
    and music in English.
-10. Return valid JSON only. Do not use Markdown fences.
+12. Return valid JSON only. Do not use Markdown fences.
 
 Use exactly this JSON structure:
 
