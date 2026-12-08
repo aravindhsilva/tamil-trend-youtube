@@ -345,13 +345,40 @@ def save_story(story):
 # Main execution
 # --------------------------------------------------
 
+
 def main():
 
     print("Starting Tamil story generation...")
 
-    model = discover_model()
+    primary_model = discover_model()
 
-    story = generate_story(model)
+    # Try the preferred model first, then the fallback.
+    models_to_try = list(dict.fromkeys([
+        primary_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash"
+    ]))
+
+    story = None
+
+    for model in models_to_try:
+
+        print(f"Trying story generation with: {model}")
+
+        try:
+            story = generate_story(model)
+            print(f"Story generated successfully using {model}")
+            break
+
+        except Exception as error:
+            print(f"Model failed: {model}")
+            print(f"Reason: {error}")
+
+    if story is None:
+        raise RuntimeError(
+            "All Gemini models failed. "
+            "Please retry the workflow later."
+        )
 
     save_story(story)
 
@@ -360,3 +387,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
