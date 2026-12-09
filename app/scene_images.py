@@ -27,7 +27,7 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 
 USER_AGENT = (
     "TamilTrendYouTubeAutomation/1.0 "
-    "(Python requests image downloader)"
+    "(automated image downloader)"
 )
 
 MIN_WIDTH = 1280
@@ -36,34 +36,17 @@ MIN_HEIGHT = 720
 MAX_RETRIES = 7
 REQUEST_TIMEOUT = 60
 
-MAX_SEARCH_RESULTS = 25
+MAX_SEARCH_RESULTS = 30
 THUMBNAIL_WIDTH = 2000
 
-SEARCH_DELAY = 8
-DOWNLOAD_DELAY = 10
-SCENE_DELAY = 5
+SEARCH_DELAY = 5
+DOWNLOAD_DELAY = 5
+SCENE_DELAY = 3
 
 
 # ============================================================
 # WORD FILTERS
 # ============================================================
-
-CAMERA_TERMS = [
-    "wide angle", "wide shot", "close up", "close-up",
-    "medium shot", "long shot", "low angle", "high angle",
-    "eye level", "upward tilted", "downward tilted",
-    "upward angle", "downward angle", "camera movement",
-    "camera slowly", "camera pans", "camera zooms",
-    "cinematic lighting", "dramatic lighting", "film still",
-    "shot of", "view of", "looking at", "facing towards",
-    "photorealistic", "realistic 3d", "3d render",
-    "ultra detailed", "dramatic composition",
-    "depth of field", "foreground", "background",
-    "composition", "camera", "tilted", "upward",
-    "downward", "angle", "cinematic", "realistic",
-    "dramatic", "lighting", "render", "ultra",
-    "detailed", "shot", "scene"
-]
 
 STOPWORDS = {
     "the", "and", "with", "from", "into", "onto",
@@ -84,15 +67,32 @@ STOPWORDS = {
     "standing", "walking", "sitting", "appears",
     "appearing", "emerges", "shows", "showing",
     "reveals", "revealing", "surrounded",
-    "illuminated", "beautiful", "magical",
-    "mysterious", "fantasy", "fantastic",
-    "ornate", "epic", "powerful", "file",
-    "image", "picture", "visual", "artwork",
-    "digital", "quality", "resolution", "style",
-    "atmosphere", "mood"
+    "illuminated", "their", "them", "they",
+    "scene", "visual", "image", "picture",
+    "artwork", "digital", "quality", "resolution",
+    "style", "composition", "atmosphere", "mood",
 }
 
-# Words that should not independently prove relevance.
+# Remove artistic, camera and lighting descriptions.
+STYLE_WORDS = {
+    "ultra", "hyper", "render", "realistic",
+    "photorealistic", "cinematic", "detailed",
+    "quality", "resolution", "lighting",
+    "dramatic", "beautiful", "epic", "fantasy",
+    "style", "visual", "artwork", "image",
+    "picture", "illustration", "digital",
+    "composition", "atmosphere", "mood",
+    "weathered", "foreground", "background",
+    "camera", "dimly", "lit", "vintage",
+    "antique", "ornate", "mysterious",
+    "magical", "dark", "glowing", "ancient",
+    "bright", "soft", "warm", "cold",
+    "shadowy", "moody", "highly", "intricate",
+    "beautifully", "dramatically", "detailed",
+    "wide", "close", "shot", "angle",
+    "upward", "downward", "tilted",
+}
+
 GENERIC_TERMS = {
     "interior", "exterior", "wooden", "building",
     "structure", "view", "landscape", "nature",
@@ -101,59 +101,137 @@ GENERIC_TERMS = {
     "road", "mountain", "forest", "village", "house",
     "temple", "stone", "wall", "door", "sky", "water",
     "river", "tree", "trees", "cloud", "clouds",
-    "tamil", "nadu", "india", "indian"
+    "tamil", "nadu", "india", "indian",
 }
 
-# Alternative terms for common visual subjects.
-SYNONYMS = {
-    "coastline": [
-        "coast", "beach", "shore", "seashore",
-        "seaside", "coastal"
-    ],
-    "coast": [
-        "coastline", "beach", "shore", "seashore"
-    ],
-    "dawn": [
-        "sunrise", "morning", "sunlight"
-    ],
-    "sunrise": [
-        "dawn", "morning", "sunlight"
-    ],
-    "mountain": [
-        "mountains", "peak", "hill", "highlands"
-    ],
-    "mountains": [
-        "mountain", "peak", "hill", "highlands"
-    ],
-    "forest": [
-        "woodland", "jungle", "trees"
-    ],
-    "village": [
-        "hamlet", "rural", "settlement"
+
+# ============================================================
+# SUBJECT ALTERNATIVES
+# ============================================================
+
+SUBJECT_ALTERNATIVES = {
+    "workshop": [
+        "blacksmith workshop",
+        "carpenter workshop",
+        "workshop tools",
+        "artisan workshop",
+        "traditional workshop",
     ],
     "mansion": [
-        "manor", "estate", "palace", "house"
+        "historic mansion",
+        "old manor house",
+        "colonial mansion",
+        "historic estate",
+    ],
+    "coastline": [
+        "coastal beach",
+        "seashore",
+        "rocky coast",
+        "coastal landscape",
+    ],
+    "coast": [
+        "coastline",
+        "beach",
+        "seashore",
+        "coastal landscape",
     ],
     "temple": [
-        "shrine", "sanctuary", "pagoda"
+        "Indian temple",
+        "historic temple",
+        "temple architecture",
+        "Hindu temple",
     ],
-    "river": [
-        "stream", "waterway"
+    "forest": [
+        "tropical forest",
+        "dense jungle",
+        "woodland",
+        "rainforest",
     ],
-    "waterfall": [
-        "falls", "cascade"
-    ],
-    "desert": [
-        "sand dunes", "dunes", "arid"
-    ],
-    "cave": [
-        "cavern", "grotto"
+    "village": [
+        "rural village",
+        "traditional village",
+        "Indian village",
+        "village houses",
     ],
     "castle": [
-        "fortress", "fort", "palace"
+        "medieval castle",
+        "historic fortress",
+        "stone fortress",
     ],
-    "ruins": [
-        "ruined", "archaeological", "remains"
+    "cave": [
+        "limestone cave",
+        "underground cavern",
+        "cave interior",
+    ],
+    "waterfall": [
+        "tropical waterfall",
+        "mountain waterfall",
+        "waterfalls",
+    ],
+    "mountain": [
+        "mountain landscape",
+        "mountain road",
+        "mountain scenery",
+    ],
+    "road": [
+        "mountain road",
+        "winding road",
+        "country road",
+    ],
+    "palace": [
+        "historic palace",
+        "royal palace",
+        "Indian palace",
+    ],
+    "library": [
+        "historic library",
+        "old library interior",
+        "library bookshelves",
+    ],
+    "door": [
+        "antique wooden door",
+        "historic doorway",
+        "wooden entrance door",
+    ],
+    "ship": [
+        "historic sailing ship",
+        "wooden ship",
+        "old ship",
+    ],
+    "boat": [
+        "fishing boat",
+        "wooden boat",
+        "traditional boat",
+    ],
+    "garden": [
+        "historic garden",
+        "botanical garden",
+        "traditional garden",
+    ],
+    "bridge": [
+        "historic bridge",
+        "stone bridge",
+        "wooden bridge",
+    ],
+    "cemetery": [
+        "historic cemetery",
+        "old graveyard",
+        "cemetery monuments",
+    ],
+    "market": [
+        "traditional market",
+        "street market",
+        "Indian market",
+    ],
+    "water": [
+        "river landscape",
+        "lake landscape",
+        "water scenery",
+    ],
+    "temple": [
+        "Indian temple",
+        "historic temple",
+        "temple architecture",
     ],
 }
 
@@ -182,28 +260,9 @@ def clean_text(value):
     return value.strip().lower()
 
 
-def remove_camera_terms(value):
-
-    value = clean_text(value)
-
-    for term in sorted(
-        CAMERA_TERMS,
-        key=len,
-        reverse=True
-    ):
-
-        value = re.sub(
-            r"\b" + re.escape(term) + r"\b",
-            " ",
-            value
-        )
-
-    return re.sub(r"\s+", " ", value).strip()
-
-
 def keywords(value):
 
-    value = remove_camera_terms(value)
+    value = clean_text(value)
 
     words = re.findall(
         r"[a-z]{3,}",
@@ -216,6 +275,7 @@ def keywords(value):
 
         if (
             word not in STOPWORDS
+            and word not in STYLE_WORDS
             and word not in result
         ):
             result.append(word)
@@ -224,13 +284,12 @@ def keywords(value):
 
 
 # ============================================================
-# STORY LOADING
+# LOAD STORY
 # ============================================================
 
 def load_story():
 
     if not STORY_FILE.exists():
-
         raise FileNotFoundError(
             f"Story file not found: {STORY_FILE}"
         )
@@ -246,7 +305,6 @@ def load_story():
     scenes = story.get("scenes", [])
 
     if not scenes:
-
         raise ValueError(
             "No scenes found in story.json"
         )
@@ -255,7 +313,7 @@ def load_story():
 
 
 # ============================================================
-# SCENE QUERY GENERATION
+# GENERATE SEARCH QUERY
 # ============================================================
 
 def get_scene_query(scene):
@@ -266,26 +324,21 @@ def get_scene_query(scene):
         ""
     )
 
-    ignored_terms = {
-        "ultra", "render", "realistic",
-        "photorealistic", "cinematic",
-        "detailed", "quality", "resolution",
-        "lighting", "dramatic", "beautiful",
-        "epic", "fantasy", "style", "visual",
-        "artwork", "image", "picture",
-        "illustration", "digital", "composition",
-        "atmosphere", "mood", "weathered",
-        "foreground", "background", "camera"
-    }
+    title_words = keywords(title)
+    prompt_words = keywords(prompt)
 
     combined = []
 
-    for word in keywords(title) + keywords(prompt):
+    # Prefer meaningful words in the scene title.
+    for word in title_words:
 
-        if (
-            word not in ignored_terms
-            and word not in combined
-        ):
+        if word not in combined:
+            combined.append(word)
+
+    # Add visual prompt keywords.
+    for word in prompt_words:
+
+        if word not in combined:
             combined.append(word)
 
     if not combined:
@@ -294,8 +347,13 @@ def get_scene_query(scene):
             f"No useful search keywords for scene: {title}"
         )
 
+    # Keep a short searchable phrase.
     return " ".join(combined[:6])
 
+
+# ============================================================
+# BUILD SEARCH QUERIES
+# ============================================================
 
 def build_search_queries(query):
 
@@ -303,20 +361,15 @@ def build_search_queries(query):
 
     queries = []
 
-    # Full query.
+    if not words:
+        return queries
+
+    # 1. Full query.
     queries.append(
         "filetype:bitmap " + query
     )
 
-    # Shorter query.
-    if len(words) >= 3:
-
-        queries.append(
-            "filetype:bitmap "
-            + " ".join(words[:3])
-        )
-
-    # Search the subject using alternative terms.
+    # 2. Subject-focused query.
     subject_words = [
         word for word in words
         if word not in GENERIC_TERMS
@@ -324,21 +377,30 @@ def build_search_queries(query):
 
     for word in subject_words:
 
-        alternatives = SYNONYMS.get(word, [])
+        alternatives = SUBJECT_ALTERNATIVES.get(
+            word,
+            []
+        )
 
-        if alternatives:
+        for alternative in alternatives[:3]:
 
-            alternative_query = (
-                "filetype:bitmap "
-                + " ".join(alternatives[:2])
+            queries.append(
+                "filetype:bitmap " + alternative
             )
 
-            queries.append(alternative_query)
-
+        # Search only one main subject's alternatives.
+        if alternatives:
             break
 
-    # Keep API traffic controlled.
-    return list(dict.fromkeys(queries))[:3]
+    # 3. Search using the final subject word.
+    if words:
+
+        queries.append(
+            "filetype:bitmap " + words[-1]
+        )
+
+    # Remove duplicate queries.
+    return list(dict.fromkeys(queries))[:5]
 
 
 # ============================================================
@@ -352,16 +414,19 @@ def license_is_allowed(license_name):
 
     value = clean_text(license_name)
 
-    if (
-        "noncommercial" in value
-        or "non commercial" in value
-        or "no derivatives" in value
-        or "no-derivatives" in value
-        or "cc by nc" in value
-        or "cc-by-nc" in value
-        or "cc by nd" in value
-        or "cc-by-nd" in value
-    ):
+    # Reject non-commercial and no-derivatives licenses.
+    restricted = [
+        "noncommercial",
+        "non commercial",
+        "no derivatives",
+        "no-derivatives",
+        "cc by nc",
+        "cc-by-nc",
+        "cc by nd",
+        "cc-by-nd",
+    ]
+
+    if any(term in value for term in restricted):
         return False
 
     if "cc0" in value:
@@ -390,10 +455,10 @@ def request_with_retry(params=None, url=None):
         "Accept": (
             "image/avif,image/webp,image/apng,"
             "image/jpeg,image/png,*/*"
-        )
+        ),
     }
 
-    for attempt in range(1, 8):
+    for attempt in range(1, MAX_RETRIES + 1):
 
         try:
 
@@ -445,7 +510,7 @@ def request_with_retry(params=None, url=None):
 
                 print(
                     f"HTTP {response.status_code}. "
-                    f"Retry {attempt}/7. "
+                    f"Retry {attempt}/{MAX_RETRIES}. "
                     f"Waiting {wait:.1f} seconds."
                 )
 
@@ -458,7 +523,7 @@ def request_with_retry(params=None, url=None):
 
         except requests.RequestException as error:
 
-            if attempt == 7:
+            if attempt == MAX_RETRIES:
                 raise
 
             wait = min(
@@ -468,7 +533,7 @@ def request_with_retry(params=None, url=None):
 
             print(
                 f"Request error: {error}. "
-                f"Retrying in {wait} seconds."
+                f"Retrying after {wait} seconds."
             )
 
             time.sleep(wait)
@@ -479,14 +544,20 @@ def request_with_retry(params=None, url=None):
 
 
 # ============================================================
-# WIKIMEDIA COMMONS SEARCH
+# SEARCH WIKIMEDIA COMMONS
 # ============================================================
 
 def search_commons(query):
 
     candidates = []
 
-    for search_query in build_search_queries(query):
+    queries = build_search_queries(query)
+
+    print(
+        f"Search alternatives: {len(queries)}"
+    )
+
+    for search_query in queries:
 
         print(
             f"Commons search: {search_query}"
@@ -503,7 +574,7 @@ def search_commons(query):
             "iiprop": (
                 "url|size|mime|extmetadata"
             ),
-            "iiurlwidth": THUMBNAIL_WIDTH
+            "iiurlwidth": THUMBNAIL_WIDTH,
         }
 
         response = request_with_retry(
@@ -585,8 +656,12 @@ def search_commons(query):
                 "thumbnail_url": thumbnail_url,
                 "mime": mime,
                 "width": info.get("width", 0),
-                "height": info.get("height", 0)
+                "height": info.get("height", 0),
             })
+
+        print(
+            f"Candidates collected so far: {len(candidates)}"
+        )
 
         time.sleep(SEARCH_DELAY)
 
@@ -599,7 +674,7 @@ def search_commons(query):
 
 
 # ============================================================
-# SEMANTIC RELEVANCE
+# RELEVANCE SCORING
 # ============================================================
 
 def expand_keywords(words):
@@ -608,11 +683,13 @@ def expand_keywords(words):
 
     for word in words:
 
-        for synonym in SYNONYMS.get(word, []):
+        alternatives = SUBJECT_ALTERNATIVES.get(
+            word,
+            []
+        )
 
-            expanded.update(
-                keywords(synonym)
-            )
+        for alternative in alternatives:
+            expanded.update(keywords(alternative))
 
     return expanded
 
@@ -639,10 +716,10 @@ def relevance_score(candidate, query):
         description_words
     )
 
-    title_score = len(title_matches) * 4
-    description_score = len(description_matches)
-
-    score = title_score + description_score
+    score = (
+        len(title_matches) * 4
+        + len(description_matches)
+    )
 
     return (
         score,
@@ -681,8 +758,6 @@ def select_candidate(candidates, query):
             query
         )
 
-        candidate["relevance_score"] = score
-
         all_matches = (
             title_matches | description_matches
         )
@@ -693,20 +768,20 @@ def select_candidate(candidates, query):
             )
         )
 
-        print(
-            f"Candidate: {candidate['title']} | "
-            f"Score: {score} | "
-            f"Matches: {sorted(all_matches)}"
-        )
-
-        # At least one subject-specific match is required.
-        # Prefer a match in the image title.
         title_subject_matches = (
             expanded_subjects.intersection(
                 title_matches
             )
         )
 
+        print(
+            f"Candidate: {candidate['title']} | "
+            f"Score: {score} | "
+            f"Matches: {sorted(all_matches)}"
+        )
+
+        # Require a meaningful subject match.
+        # A generic word such as "wooden" is not enough.
         valid = (
             len(subject_matches) >= 1
             and score >= 3
@@ -714,7 +789,8 @@ def select_candidate(candidates, query):
 
         if valid:
 
-            # Prefer candidates with subject matches in title.
+            candidate["relevance_score"] = score
+
             candidate["title_subject_matches"] = len(
                 title_subject_matches
             )
@@ -742,91 +818,93 @@ def select_candidate(candidates, query):
 
 def download_image(candidate, output_path):
 
-    image_url = (
-        candidate.get("thumbnail_url")
-        or candidate.get("download_url")
-    )
+    urls = []
 
-    if not image_url:
+    if candidate.get("thumbnail_url"):
+        urls.append(candidate["thumbnail_url"])
 
+    if candidate.get("download_url"):
+        urls.append(candidate["download_url"])
+
+    urls = list(dict.fromkeys(urls))
+
+    if not urls:
         print("No image URL available.")
         return False
 
-    print(
-        "Using image URL: "
-        + image_url
-    )
-
-    print(
-        f"Waiting {DOWNLOAD_DELAY} seconds "
-        "before downloading."
-    )
-
-    time.sleep(DOWNLOAD_DELAY)
-
-    try:
-
-        response = request_with_retry(
-            url=image_url
-        )
-
-        image_data = response.content
-
-        if not image_data:
-            print("Downloaded image is empty.")
-            return False
-
-        image = Image.open(
-            BytesIO(image_data)
-        )
-
-        image.verify()
-
-        image = Image.open(
-            BytesIO(image_data)
-        )
-
-        image = ImageOps.exif_transpose(
-            image
-        ).convert("RGB")
-
-        width, height = image.size
+    for image_url in urls:
 
         print(
-            f"Actual dimensions: {width}x{height}"
+            "Trying image URL: "
+            + image_url
         )
 
-        if (
-            width < MIN_WIDTH
-            or height < MIN_HEIGHT
-        ):
+        time.sleep(DOWNLOAD_DELAY)
 
-            print(
-                "Image rejected: insufficient resolution."
+        try:
+
+            response = request_with_retry(
+                url=image_url
             )
 
-            return False
+            image_data = response.content
 
-        image.save(
-            output_path,
-            format="JPEG",
-            quality=92,
-            optimize=True
-        )
+            if not image_data:
+                print("Downloaded image is empty.")
+                continue
 
-        print(
-            f"Image saved: {output_path}"
-        )
+            image = Image.open(
+                BytesIO(image_data)
+            )
 
-        return True
+            image.verify()
 
-    except Exception as error:
+            image = Image.open(
+                BytesIO(image_data)
+            )
 
-        print(
-            f"Image download failed: {error}"
-        )
+            image = ImageOps.exif_transpose(
+                image
+            ).convert("RGB")
 
-        return False
+            width, height = image.size
+
+            print(
+                f"Actual image dimensions: "
+                f"{width}x{height}"
+            )
+
+            if (
+                width < MIN_WIDTH
+                or height < MIN_HEIGHT
+            ):
+
+                print(
+                    "Image rejected: insufficient resolution."
+                )
+
+                continue
+
+            image.save(
+                output_path,
+                format="JPEG",
+                quality=92,
+                optimize=True
+            )
+
+            print(
+                f"Image saved: {output_path}"
+            )
+
+            return True
+
+        except Exception as error:
+
+            print(
+                f"Download attempt failed: {error}"
+            )
+
+    return False
 
 
 # ============================================================
@@ -1018,7 +1096,7 @@ def main():
 
         manifest.append(record)
 
-        # Save progress after each successful download.
+        # Save progress after every successful scene.
         save_progress(manifest)
 
         print(
