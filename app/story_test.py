@@ -22,19 +22,86 @@ STORY_TEXT = OUTPUT_DIR / "story_tamil.txt"
 
 TOTAL_SCENES = 20
 
-MAX_ATTEMPTS = 3
-MAX_REPAIR_ATTEMPTS = 2
-REQUEST_TIMEOUT = 180
 MAX_MODELS_TO_TRY = 5
+MAX_GENERATION_ATTEMPTS = 2
+MAX_REPAIR_ATTEMPTS = 2
+
+REQUEST_TIMEOUT = 180
 
 PREFERRED_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
 ]
 
+EXCLUDED_MODEL_TERMS = [
+    "image",
+    "embedding",
+    "embed",
+    "audio",
+    "tts",
+    "veo",
+    "imagen",
+]
+
 HEADERS = {
     "Content-Type": "application/json"
 }
+
+
+# ============================================================
+# CUSTOM ERRORS
+# ============================================================
+
+class DailyQuotaError(Exception):
+    pass
+
+
+class ModelUnavailableError(Exception):
+    pass
+
+
+class TemporaryAPIError(Exception):
+    pass
+
+
+class GeminiAPIError(Exception):
+    pass
+
+
+# ============================================================
+# ERROR CLASSIFICATION
+# ============================================================
+
+def is_daily_quota_error(status_code, error_text):
+
+    text = error_text.lower()
+
+    if status_code != 429:
+        return False
+
+    daily_indicators = [
+        "perday",
+        "per day",
+        "per-day",
+        "daily limit",
+        "daily quota",
+        "requests per day",
+        "tokens per day",
+        "limit: 0",
+    ]
+
+    if any(item in text for item in daily_indicators):
+        return True
+
+    match = re.search(
+        r"retry in\s+(\d+)\s*(h|hr|hours)",
+        text
+    )
+
+    if match:
+        return True
+
+    return False
 
 
 # ============================================================
@@ -54,7 +121,11 @@ def discover_models():
         timeout=30
     )
 
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(
+            f"Gemini model discovery failed: "
+            f"HTTP {response.status_code}: {response.text[:1000]}"
+        )
 
     models = response.json().get("models", [])
 
@@ -63,40 +134,51 @@ def discover_models():
     for model in models:
 
         methods = model.get("supportedGenerationMethods", [])
+
         name = model.get("name", "").replace("models/", "")
 
-        if "generateContent" in methods:
-            available.append(name)
+        if not name:
+            continue
 
-    print("Available generation models:", len(available))
+        if "generateContent" not in methods:
+            continue
 
-    flash_models = [
-        model for model in available
-        if "flash" in model.lower()
-    ]
+        if "flash" not in name.lower():
+            continue
+
+        if any(
+            term in name.lower()
+            for term in EXCLUDED_MODEL_TERMS
+        ):
+            continue
+
+        available.append(name)
+
+    available = list(dict.fromkeys(available))
+
+    print("Usable Flash models discovered:", len(available))
 
     ordered = []
 
-    # Preferred models first, but only if actually available.
     for preferred in PREFERRED_MODELS:
 
-        if preferred in flash_models and preferred not in ordered:
+        if preferred in available and preferred not in ordered:
             ordered.append(preferred)
 
-    # Add remaining available Flash models.
-    for model in sorted(flash_models):
+    for model in sorted(available):
 
         if model not in ordered:
             ordered.append(model)
 
     if not ordered:
         raise RuntimeError(
-            "No available Gemini Flash model supports generateContent."
+            "No suitable Gemini Flash text-generation models found."
         )
 
     selected = ordered[:MAX_MODELS_TO_TRY]
 
-    print("Models selected for generation:")
+    print("\nModels selected:")
+
     for model in selected:
         print(" -", model)
 
@@ -212,7 +294,7 @@ Use this exact structure:
   ]
 }
 
-FINAL CHECK BEFORE RESPONDING:
+FINAL CHECK:
 
 - Exactly 20 scene objects.
 - Scene numbers 1 through 20 in order.
@@ -228,12 +310,12 @@ FINAL CHECK BEFORE RESPONDING:
 # JSON EXTRACTION
 # ============================================================
 
-def extract_json(text):
+def extract_json(response_text):
 
-    if not text:
+    if not response_text:
         raise ValueError("Gemini returned an empty response.")
 
-    text = text.strip()
+    text = response_text.strip()
 
     text = re.sub(
         r"^```(?:json)?\s*",
@@ -268,10 +350,10 @@ def extract_json(text):
 
 
 # ============================================================
-# GEMINI API REQUEST WITH RETRIES
+# GEMINI API REQUEST
 # ============================================================
 
-def call_gemini(model, prompt, max_tokens=16384, attempts=3):
+def call_gemini(model, prompt, max_tokens=16384):
 
     url = f"{BASE_URL}/{model}:generateContent"
 
@@ -290,88 +372,164 @@ def call_gemini(model, prompt, max_tokens=16384, attempts=3):
         }
     }
 
+    print(f"Sending request to Gemini model: {model}")
+
+    try:
+
+        response = requests.post(
+            url,
+            headers={
+                **HEADERS,
+                "x-goog-api-key": API_KEY
+            },
+            json=payload,
+            timeout=REQUEST_TIMEOUT
+        )
+
+    except requests.exceptions.Timeout as error:
+
+        raise TemporaryAPIError(
+            f"Gemini request timed out: {error}"
+        )
+
+    except requests.exceptions.RequestException as error:
+
+        raise TemporaryAPIError(
+            f"Network error while contacting Gemini: {error}"
+        )
+
+    if response.status_code == 404:
+
+        raise ModelUnavailableError(
+            f"Model endpoint returned 404: {response.text[:1000]}"
+        )
+
+    if response.status_code == 429:
+
+        error_text = response.text[:2000]
+
+        print("Gemini returned HTTP 429.")
+        print(error_text)
+
+        if is_daily_quota_error(429, error_text):
+
+            raise DailyQuotaError(
+                "Gemini daily free-tier quota appears exhausted. "
+                "Wait for the quota reset before running again."
+            )
+
+        raise TemporaryAPIError(
+            "Gemini rate limit reached: " + error_text
+        )
+
+    if response.status_code in (500, 502, 503, 504):
+
+        raise TemporaryAPIError(
+            f"Gemini temporary server error "
+            f"{response.status_code}: {response.text[:1000]}"
+        )
+
+    if not response.ok:
+
+        raise GeminiAPIError(
+            f"Gemini API error {response.status_code}: "
+            f"{response.text[:1500]}"
+        )
+
+    result = response.json()
+
+    candidates = result.get("candidates", [])
+
+    if not candidates:
+
+        feedback = result.get("promptFeedback", {})
+
+        raise GeminiAPIError(
+            "Gemini returned no candidates. "
+            f"Prompt feedback: {feedback}"
+        )
+
+    candidate = candidates[0]
+
+    finish_reason = candidate.get(
+        "finishReason",
+        "UNKNOWN"
+    )
+
+    print("Gemini finish reason:", finish_reason)
+
+    if finish_reason == "MAX_TOKENS":
+
+        raise GeminiAPIError(
+            "Gemini response reached the output-token limit. "
+            "The generated JSON may be incomplete."
+        )
+
+    if finish_reason not in ("STOP", "UNKNOWN"):
+
+        raise GeminiAPIError(
+            f"Gemini generation did not complete normally: "
+            f"{finish_reason}"
+        )
+
+    parts = (
+        candidate.get("content", {})
+        .get("parts", [])
+    )
+
+    generated_text = "".join(
+        part.get("text", "")
+        for part in parts
+        if isinstance(part, dict) and "text" in part
+    )
+
+    if not generated_text.strip():
+
+        raise GeminiAPIError(
+            "Gemini returned an empty text response."
+        )
+
+    return generated_text
+
+
+# ============================================================
+# GENERATION WITH LIMITED RETRIES
+# ============================================================
+
+def request_with_retries(model, prompt, max_tokens=16384):
+
     last_error = None
 
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
 
         print(
-            f"Gemini request using {model}: "
-            f"attempt {attempt}/{attempts}"
+            f"Generation attempt {attempt}/"
+            f"{MAX_GENERATION_ATTEMPTS}"
         )
 
         try:
 
-            response = requests.post(
-                url,
-                headers={
-                    **HEADERS,
-                    "x-goog-api-key": API_KEY
-                },
-                json=payload,
-                timeout=REQUEST_TIMEOUT
+            return call_gemini(
+                model,
+                prompt,
+                max_tokens=max_tokens
             )
 
-            if response.status_code in (429, 500, 502, 503, 504):
+        except DailyQuotaError:
+            raise
 
-                print(
-                    f"Temporary Gemini API error: "
-                    f"{response.status_code}"
-                )
+        except ModelUnavailableError:
+            raise
 
-                print(response.text[:800])
-
-                raise requests.exceptions.HTTPError(
-                    f"Temporary API error: {response.status_code}"
-                )
-
-            response.raise_for_status()
-
-            result = response.json()
-
-            candidates = result.get("candidates", [])
-
-            if not candidates:
-                raise ValueError("Gemini returned no candidates.")
-
-            candidate = candidates[0]
-
-            finish_reason = candidate.get(
-                "finishReason",
-                "UNKNOWN"
-            )
-
-            print("Gemini finish reason:", finish_reason)
-
-            if finish_reason == "MAX_TOKENS":
-                raise ValueError(
-                    "Gemini response reached the output-token limit."
-                )
-
-            parts = (
-                candidate.get("content", {})
-                .get("parts", [])
-            )
-
-            generated_text = "".join(
-                part.get("text", "")
-                for part in parts
-                if "text" in part
-            )
-
-            if not generated_text.strip():
-                raise ValueError("Gemini returned empty text.")
-
-            return generated_text
-
-        except Exception as error:
+        except TemporaryAPIError as error:
 
             last_error = error
 
-            print("Gemini request failed:", str(error))
+            print("Temporary error:", error)
 
-            if attempt < attempts:
+            if attempt < MAX_GENERATION_ATTEMPTS:
 
-                wait_time = 15 * attempt
+                wait_time = 20 * attempt
 
                 print(
                     f"Waiting {wait_time} seconds before retry..."
@@ -379,9 +537,11 @@ def call_gemini(model, prompt, max_tokens=16384, attempts=3):
 
                 time.sleep(wait_time)
 
-    raise RuntimeError(
-        f"Gemini request failed after {attempts} attempts: "
-        f"{last_error}"
+        except GeminiAPIError:
+            raise
+
+    raise TemporaryAPIError(
+        f"Temporary Gemini errors persisted: {last_error}"
     )
 
 
@@ -396,8 +556,10 @@ def normalize_image_query(scene, index):
     if not isinstance(query, str):
         query = ""
 
-    # Keep only simple English search words.
-    words = re.findall(r"[A-Za-z0-9]+", query.lower())
+    words = re.findall(
+        r"[A-Za-z0-9]+",
+        query.lower()
+    )
 
     if len(words) < 2:
 
@@ -413,20 +575,18 @@ def normalize_image_query(scene, index):
             "this", "that", "scene", "cinematic",
             "camera", "lighting", "beautiful",
             "dark", "bright", "mysterious",
-            "ancient", "wide", "close", "shot"
+            "ancient", "wide", "close", "shot",
+            "a", "an", "of", "in", "on"
         }
 
-        useful = [
+        words = [
             word for word in visual_words
             if word not in stop_words and len(word) > 2
         ]
 
-        words = useful[:4]
-
     if len(words) < 2:
         words = ["ancient", "mystery"]
 
-    # Always enforce 2 to 4 words.
     words = words[:4]
 
     normalized = " ".join(words)
@@ -447,43 +607,31 @@ def normalize_image_query(scene, index):
 
 def repair_missing_narration(story, model):
 
-    missing_scenes = []
-
     for index, scene in enumerate(story["scenes"], start=1):
 
         narration = scene.get("narration_tamil", "")
 
-        if not isinstance(narration, str) or not narration.strip():
-            missing_scenes.append((index, scene))
-
-    if not missing_scenes:
-        return
-
-    print(
-        f"Missing Tamil narration in {len(missing_scenes)} scene(s)."
-    )
-
-    for index, scene in missing_scenes:
+        if isinstance(narration, str) and narration.strip():
+            continue
 
         print(f"Repairing Tamil narration for scene {index}...")
 
         repair_prompt = f"""
 You are a professional Tamil movie narrator.
 
-Generate ONLY a valid JSON object with one field:
+Return ONLY valid JSON with this field:
 
 {{
   "narration_tamil": "Tamil narration"
 }}
 
-Write natural spoken Tamil narration for this scene.
-
 Requirements:
+- Write natural spoken Tamil.
 - Target 50 to 60 Tamil words.
-- Make it suitable for cinematic voice-over.
+- Suitable for cinematic voice-over.
 - Continue the story logically.
 - Do not write English narration.
-- Do not include scene headings or explanations.
+- Do not include headings or explanations.
 
 Movie title: {story.get("title", "")}
 
@@ -508,11 +656,10 @@ Story description:
 
             try:
 
-                response_text = call_gemini(
+                response_text = request_with_retries(
                     model,
                     repair_prompt,
-                    max_tokens=2048,
-                    attempts=1
+                    max_tokens=2048
                 )
 
                 repair_data = extract_json(response_text)
@@ -522,25 +669,34 @@ Story description:
                     ""
                 )
 
-                if isinstance(narration, str) and narration.strip():
+                if not isinstance(narration, str) or not narration.strip():
 
-                    scene["narration_tamil"] = narration.strip()
-
-                    print(
-                        f"Scene {index}: narration repaired successfully."
+                    raise ValueError(
+                        "Gemini did not return Tamil narration."
                     )
 
-                    repaired = True
-                    break
+                scene["narration_tamil"] = narration.strip()
 
-                raise ValueError(
-                    "Gemini did not return valid Tamil narration."
+                print(
+                    f"Scene {index}: narration repaired successfully."
                 )
+
+                repaired = True
+                break
+
+            except DailyQuotaError:
+                raise
+
+            except ModelUnavailableError:
+                raise
+
+            except TemporaryAPIError:
+                raise
 
             except Exception as error:
 
                 print(
-                    f"Scene {index} repair attempt {attempt} failed:",
+                    f"Scene {index}, repair attempt {attempt} failed:",
                     str(error)
                 )
 
@@ -550,7 +706,7 @@ Story description:
         if not repaired:
 
             raise ValueError(
-                f"Unable to repair Tamil narration for scene {index}."
+                f"Unable to repair narration for scene {index}."
             )
 
 
@@ -579,8 +735,35 @@ def validate_story(story):
                 f"Missing top-level field: {field}"
             )
 
+    for field in ("title", "genre", "language", "description"):
+
+        if not isinstance(story[field], str) or not story[field].strip():
+            raise ValueError(
+                f"Top-level field '{field}' must contain text."
+            )
+
     if not isinstance(story["characters"], list):
         raise ValueError("Characters must be a JSON array.")
+
+    if not 2 <= len(story["characters"]) <= 4:
+        raise ValueError("Expected between 2 and 4 characters.")
+
+    for index, character in enumerate(story["characters"], start=1):
+
+        if not isinstance(character, dict):
+            raise ValueError(f"Character {index} is invalid.")
+
+        for field in ("name", "appearance"):
+
+            if not isinstance(character.get(field), str):
+                raise ValueError(
+                    f"Character {index} is missing valid {field}."
+                )
+
+            if not character[field].strip():
+                raise ValueError(
+                    f"Character {index}: {field} is empty."
+                )
 
     if not isinstance(story["scenes"], list):
         raise ValueError("Scenes must be a JSON array.")
@@ -638,7 +821,15 @@ def validate_story(story):
                 f"Scene {index}: invalid image search query."
             )
 
-    print("Story validation successful.")
+        if not all(
+            re.fullmatch(r"[A-Za-z0-9]+", word)
+            for word in query_words
+        ):
+            raise ValueError(
+                f"Scene {index}: image query must use English words."
+            )
+
+    print("\nStory validation successful.")
     print("Total scenes:", len(story["scenes"]))
     print("Total characters:", len(story["characters"]))
 
@@ -655,51 +846,63 @@ def generate_story(model):
 
     last_error = None
 
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
 
         print(
-            f"Story generation attempt {attempt}/{MAX_ATTEMPTS}"
+            f"\nStory generation attempt {attempt}/"
+            f"{MAX_GENERATION_ATTEMPTS}"
         )
 
         try:
 
-            generated_text = call_gemini(
+            generated_text = request_with_retries(
                 model,
                 prompt,
-                max_tokens=16384,
-                attempts=1
+                max_tokens=16384
             )
 
             story = extract_json(generated_text)
 
             if not isinstance(story, dict):
-                raise ValueError("Gemini response is not a JSON object.")
+                raise ValueError(
+                    "Gemini response is not a JSON object."
+                )
 
-            # Repair missing Tamil narration before final validation.
+            if not isinstance(story.get("scenes"), list):
+                raise ValueError(
+                    "Gemini response does not contain a scenes array."
+                )
+
             repair_missing_narration(story, model)
 
-            # Normalize search queries instead of rejecting the story.
-            if isinstance(story.get("scenes"), list):
+            for index, scene in enumerate(
+                story["scenes"],
+                start=1
+            ):
 
-                for index, scene in enumerate(
-                    story["scenes"],
-                    start=1
-                ):
-
-                    if isinstance(scene, dict):
-                        normalize_image_query(scene, index)
+                if isinstance(scene, dict):
+                    normalize_image_query(scene, index)
 
             validate_story(story)
 
             return story
 
+        except DailyQuotaError:
+            raise
+
+        except ModelUnavailableError:
+            raise
+
+        except TemporaryAPIError:
+            raise
+
         except Exception as error:
 
             last_error = error
 
-            print("Generation attempt failed:", str(error))
+            print("Story validation/generation failed:", error)
 
-            if attempt < MAX_ATTEMPTS:
+            if attempt < MAX_GENERATION_ATTEMPTS:
 
                 wait_time = 15 * attempt
 
@@ -825,28 +1028,55 @@ def main():
             story = generate_story(model)
             break
 
+        except DailyQuotaError as error:
+
+            print("\nDAILY QUOTA EXHAUSTED.")
+            print(error)
+            print(
+                "Stopping now. No more models will be called."
+            )
+
+            raise
+
+        except ModelUnavailableError as error:
+
+            message = str(error)
+
+            errors.append(f"{model}: {message}")
+
+            print("\nModel unavailable. Skipping it.")
+            print(message)
+
+        except TemporaryAPIError as error:
+
+            message = str(error)
+
+            errors.append(f"{model}: {message}")
+
+            print("\nTemporary error. Moving to the next model.")
+            print(message)
+
         except Exception as error:
 
             message = str(error)
 
             errors.append(f"{model}: {message}")
 
-            print(f"\nModel failed: {model}")
-            print("Reason:", message)
+            print("\nModel failed.")
+            print(message)
 
-            # Brief pause before switching models.
-            time.sleep(5)
+        if model != models_to_try[-1]:
+            time.sleep(3)
 
     if story is None:
 
-        print("\nAll selected Gemini models failed.")
+        print("\nAll selected models failed.")
 
         for error in errors:
-            print(error)
+            print("\n", error)
 
         raise RuntimeError(
-            "All selected Gemini models failed. "
-            "Review the errors above."
+            "No Gemini model successfully generated the story."
         )
 
     save_story(story)
