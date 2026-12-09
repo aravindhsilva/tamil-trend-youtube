@@ -17,7 +17,6 @@ API_URL = "https://commons.wikimedia.org/w/api.php"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 STORY_FILE = PROJECT_ROOT / "output" / "story" / "story.json"
-
 OUTPUT_DIR = PROJECT_ROOT / "output" / "scene_images"
 
 MANIFEST_FILE = OUTPUT_DIR / "manifest.json"
@@ -29,9 +28,9 @@ MIN_HEIGHT = 720
 
 MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024
 
-SEARCH_LIMIT = 15
+SEARCH_LIMIT = 20
 MAX_RETRIES = 2
-MAX_CANDIDATES_PER_QUERY = 2
+MAX_CANDIDATES_PER_QUERY = 3
 MAX_SEARCHES_PER_SCENE = 3
 
 CONNECT_TIMEOUT = 8
@@ -39,7 +38,7 @@ READ_TIMEOUT = 15
 
 HEADERS = {
     "User-Agent": (
-        "TamilTrendYouTube/1.2 "
+        "TamilTrendYouTube/1.3 "
         "(Wikimedia Commons media project)"
     ),
     "Referer": "https://commons.wikimedia.org/",
@@ -50,10 +49,58 @@ SESSION.headers.update(HEADERS)
 
 
 # =========================================================
-# SEARCH ALTERNATIVES
+# ALTERNATIVE SEARCHES
 # =========================================================
 
 SPECIAL_SEARCHES = {
+
+    "ancient parchment map": [
+        "antique map",
+        "parchment manuscript",
+        "old parchment map",
+    ],
+
+    "hermit with staff": [
+        "old man walking stick",
+        "Indian sadhu",
+        "hermit monk",
+    ],
+
+    "moonbeam through aperture": [
+        "moonlight window",
+        "moonlight stone window",
+        "light through stone window",
+    ],
+
+    "palm leaf manuscript": [
+        "palm leaf manuscript India",
+        "ola leaf manuscript",
+        "palm leaf book",
+    ],
+
+    "shadow smoke entity": [
+        "dark smoke",
+        "smoke silhouette",
+        "black smoke cloud",
+    ],
+
+    "golden pollen sparks": [
+        "flower pollen macro",
+        "golden flower",
+        "pollen closeup",
+    ],
+
+    "crystal gear mechanism": [
+        "antique mechanical gears",
+        "clockwork mechanism",
+        "brass gears",
+    ],
+
+    "roaring underground waterfall": [
+        "underground waterfall",
+        "cave waterfall",
+        "waterfall cave",
+    ],
 
     "palm leaf manuscript symbols": [
         "palm leaf manuscript",
@@ -86,15 +133,9 @@ SPECIAL_SEARCHES = {
     ],
 
     "parchment map": [
-        "parchment map",
         "antique map",
         "old parchment",
-    ],
-
-    "ancient parchment map": [
-        "parchment map",
-        "antique map",
-        "old parchment",
+        "parchment manuscript",
     ],
 
     "banyan tree stone gateway": [
@@ -176,7 +217,7 @@ def extract_subject_terms(value):
         if word not in result:
             result.append(word)
 
-    return result[:6]
+    return result[:8]
 
 
 # =========================================================
@@ -186,23 +227,16 @@ def extract_subject_terms(value):
 def load_story():
 
     if not STORY_FILE.exists():
-
         raise FileNotFoundError(
             f"Story file not found: {STORY_FILE}"
         )
 
-    with open(
-        STORY_FILE,
-        "r",
-        encoding="utf-8"
-    ) as file:
-
+    with open(STORY_FILE, "r", encoding="utf-8") as file:
         story = json.load(file)
 
     scenes = story.get("scenes")
 
     if not isinstance(scenes, list) or not scenes:
-
         raise RuntimeError(
             "Story must contain a non-empty scenes array."
         )
@@ -211,7 +245,7 @@ def load_story():
 
 
 # =========================================================
-# GET SCENE QUERY
+# SCENE SEARCH QUERY
 # =========================================================
 
 def get_scene_search_query(scene):
@@ -223,10 +257,7 @@ def get_scene_search_query(scene):
     )
 
     if isinstance(dedicated, list):
-
-        dedicated = " ".join(
-            str(item) for item in dedicated
-        )
+        dedicated = " ".join(str(item) for item in dedicated)
 
     if dedicated:
         return clean_text(dedicated)
@@ -243,7 +274,7 @@ def get_scene_search_query(scene):
 
 
 # =========================================================
-# BUILD SEARCHES
+# BUILD SEARCH QUERIES
 # =========================================================
 
 def build_search_queries(query):
@@ -262,20 +293,21 @@ def build_search_queries(query):
 
         queries = [
             " ".join(terms),
+            " ".join(terms[:3]),
             " ".join(terms[:2]),
         ]
 
     result = []
+    seen = set()
 
     for item in queries:
 
         item = clean_text(item)
+        item_key = item.lower()
 
-        if item and item.lower() not in [
-            x.lower() for x in result
-        ]:
-
+        if item and item_key not in seen:
             result.append(item)
+            seen.add(item_key)
 
     return result[:MAX_SEARCHES_PER_SCENE]
 
@@ -295,21 +327,30 @@ def request_with_retry(url, params=None, stream=False):
             response = SESSION.get(
                 url,
                 params=params,
-                timeout=(
-                    CONNECT_TIMEOUT,
-                    READ_TIMEOUT
-                ),
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
                 stream=stream
             )
 
             if response.status_code == 429:
 
-                print("Wikimedia rate limit reached.")
+                retry_after = response.headers.get(
+                    "Retry-After",
+                    "5"
+                )
+
+                try:
+                    wait_time = min(int(retry_after), 10)
+                except (TypeError, ValueError):
+                    wait_time = 5
+
+                print(
+                    f"Wikimedia rate limit. Waiting {wait_time}s."
+                )
 
                 response.close()
 
                 if attempt < MAX_RETRIES:
-                    time.sleep(5)
+                    time.sleep(wait_time)
 
                 continue
 
@@ -335,9 +376,7 @@ def request_with_retry(url, params=None, stream=False):
             if response is not None:
                 response.close()
 
-            print(
-                f"Request failed: {error}"
-            )
+            print("Request failed:", error)
 
             if attempt < MAX_RETRIES:
                 time.sleep(2)
@@ -354,10 +393,7 @@ def get_metadata_value(metadata, key):
     item = metadata.get(key, {})
 
     if isinstance(item, dict):
-
-        return clean_text(
-            item.get("value", "")
-        )
+        return clean_text(item.get("value", ""))
 
     return clean_text(item)
 
@@ -376,24 +412,28 @@ def license_is_allowed(metadata):
 
     combined = f"{licence} {usage}"
 
-    if (
-        "noncommercial" in combined
-        or "non-commercial" in combined
-        or "no derivatives" in combined
-        or "no-derivatives" in combined
-    ):
+    prohibited_terms = [
+        "noncommercial",
+        "non-commercial",
+        "no derivatives",
+        "no-derivatives",
+        "cc by-nc",
+        "cc-by-nc",
+        "cc by-nd",
+        "cc-by-nd",
+    ]
+
+    if any(term in combined for term in prohibited_terms):
         return False
 
-    allowed_terms = (
+    allowed_terms = [
         "cc0",
         "cc by",
         "cc-by",
-        "cc by-sa",
-        "cc-by-sa",
         "public domain",
         "public domain mark",
         "pdm",
-    )
+    ]
 
     return any(
         term in combined
@@ -402,12 +442,12 @@ def license_is_allowed(metadata):
 
 
 # =========================================================
-# SEARCH WIKIMEDIA
+# WIKIMEDIA SEARCH
 # =========================================================
 
 def search_commons(query):
 
-    print(f"Searching: {query}")
+    print("Searching Wikimedia:", query)
 
     params = {
         "action": "query",
@@ -451,22 +491,16 @@ def search_commons(query):
 
     for page in pages.values():
 
-        title = clean_text(
-            page.get("title", "")
-        )
+        title = clean_text(page.get("title", ""))
 
-        image_info = page.get(
-            "imageinfo", []
-        )
+        image_info = page.get("imageinfo", [])
 
         if not image_info:
             continue
 
         info = image_info[0]
 
-        metadata = info.get(
-            "extmetadata", {}
-        )
+        metadata = info.get("extmetadata", {})
 
         if not license_is_allowed(metadata):
             continue
@@ -497,31 +531,25 @@ def search_commons(query):
 
         })
 
-    print(
-        f"Licensed candidates: {len(candidates)}"
-    )
+    print("Licensed candidates:", len(candidates))
 
     return candidates
 
 
 # =========================================================
-# RELEVANCE
+# FLEXIBLE RELEVANCE SCORING
 # =========================================================
 
 def candidate_relevance(candidate, query):
 
     terms = extract_subject_terms(query)
 
-    if len(terms) < 2:
+    if not terms:
         return 0
 
-    title = normalise(
-        candidate.get("title", "")
-    )
+    title = normalise(candidate.get("title", ""))
 
-    metadata = candidate.get(
-        "metadata", {}
-    )
+    metadata = candidate.get("metadata", {})
 
     description = normalise(
         get_metadata_value(
@@ -530,6 +558,15 @@ def candidate_relevance(candidate, query):
         )
     )
 
+    categories = normalise(
+        get_metadata_value(
+            metadata,
+            "Categories"
+        )
+    )
+
+    searchable_text = f"{title} {description} {categories}"
+
     title_matches = [
         term for term in terms
         if term in title
@@ -537,23 +574,34 @@ def candidate_relevance(candidate, query):
 
     description_matches = [
         term for term in terms
-        if term in description
+        if term in description or term in categories
     ]
 
-    all_matches = set(
-        title_matches + description_matches
-    )
+    all_matches = set(title_matches + description_matches)
 
-    if len(all_matches) < 2:
+    # Reject completely unrelated files.
+    if not all_matches:
         return 0
 
-    if not title_matches:
-        return 0
-
-    return (
-        len(title_matches) * 5
-        + len(description_matches)
+    # Prefer title matches, but allow relevant descriptions.
+    score = (
+        len(title_matches) * 6
+        + len(description_matches) * 2
     )
+
+    # Reward candidates matching more of the original query.
+    score += min(len(all_matches), 5)
+
+    # Prefer higher-resolution original files.
+    width = candidate.get("width", 0)
+    height = candidate.get("height", 0)
+
+    if width >= 1920 and height >= 1080:
+        score += 3
+    elif width >= MIN_WIDTH and height >= MIN_HEIGHT:
+        score += 1
+
+    return score
 
 
 # =========================================================
@@ -577,10 +625,7 @@ def rank_candidates(candidates, query, used_titles):
         )
 
         if score > 0:
-
-            ranked.append(
-                (score, candidate)
-            )
+            ranked.append((score, candidate))
 
     ranked.sort(
         key=lambda item: item[0],
@@ -594,7 +639,7 @@ def rank_candidates(candidates, query, used_titles):
 
 
 # =========================================================
-# DOWNLOAD IMAGE
+# DOWNLOAD AND VALIDATE IMAGE
 # =========================================================
 
 def download_from_url(url, destination):
@@ -607,9 +652,7 @@ def download_from_url(url, destination):
     if response is None:
         return False
 
-    temporary_file = destination.with_suffix(
-        ".download"
-    )
+    temporary_file = destination.with_suffix(".download")
 
     try:
 
@@ -620,17 +663,12 @@ def download_from_url(url, destination):
 
         if not content_type.startswith("image/"):
 
-            print(
-                f"Rejected content type: {content_type}"
-            )
-
+            print("Rejected content type:", content_type)
             return False
 
         content = bytearray()
 
-        for chunk in response.iter_content(
-            chunk_size=65536
-        ):
+        for chunk in response.iter_content(chunk_size=65536):
 
             if not chunk:
                 continue
@@ -639,17 +677,13 @@ def download_from_url(url, destination):
 
             if len(content) > MAX_DOWNLOAD_BYTES:
 
-                print("Image too large.")
+                print("Image exceeds size limit.")
                 return False
 
         if not content:
             return False
 
-        with open(
-            temporary_file,
-            "wb"
-        ) as file:
-
+        with open(temporary_file, "wb") as file:
             file.write(content)
 
         with Image.open(temporary_file) as image:
@@ -659,14 +693,10 @@ def download_from_url(url, destination):
 
             width, height = image.size
 
-            if (
-                width < MIN_WIDTH
-                or height < MIN_HEIGHT
-            ):
+            if width < MIN_WIDTH or height < MIN_HEIGHT:
 
                 print(
-                    f"Low resolution rejected: "
-                    f"{width}x{height}"
+                    f"Resolution rejected: {width}x{height}"
                 )
 
                 return False
@@ -678,9 +708,7 @@ def download_from_url(url, destination):
                 optimize=True
             )
 
-        print(
-            f"Validated image: {width}x{height}"
-        )
+        print(f"Validated image: {width}x{height}")
 
         return True
 
@@ -690,10 +718,7 @@ def download_from_url(url, destination):
         OSError
     ) as error:
 
-        print(
-            f"Download/validation error: {error}"
-        )
-
+        print("Download/validation error:", error)
         return False
 
     finally:
@@ -719,21 +744,16 @@ def download_image(candidate, destination):
 
     for index, url in enumerate(urls, start=1):
 
-        print(
-            f"Download URL {index}/{len(urls)}"
-        )
+        print(f"Trying image URL {index}/{len(urls)}")
 
-        if download_from_url(
-            url,
-            destination
-        ):
+        if download_from_url(url, destination):
             return True
 
     return False
 
 
 # =========================================================
-# FIND AND DOWNLOAD
+# FIND AND DOWNLOAD IMAGE
 # =========================================================
 
 def find_and_download_image(
@@ -754,9 +774,7 @@ def find_and_download_image(
             f"{search_query}"
         )
 
-        candidates = search_commons(
-            search_query
-        )
+        candidates = search_commons(search_query)
 
         ranked = rank_candidates(
             candidates,
@@ -764,8 +782,7 @@ def find_and_download_image(
             used_titles
         )
 
-        if not ranked:
-            continue
+        print("Relevant candidates:", len(ranked))
 
         ranked = ranked[:MAX_CANDIDATES_PER_QUERY]
 
@@ -779,14 +796,11 @@ def find_and_download_image(
                 f"{candidate['title']}"
             )
 
-            if download_image(
-                candidate,
-                destination
-            ):
+            if download_image(candidate, destination):
 
                 return candidate, search_query
 
-            print("Trying next candidate.")
+            print("Candidate failed. Trying next candidate.")
 
             time.sleep(0.3)
 
@@ -799,29 +813,12 @@ def find_and_download_image(
 
 def attribution_text(candidate):
 
-    metadata = candidate.get(
-        "metadata", {}
-    )
+    metadata = candidate.get("metadata", {})
 
-    artist = get_metadata_value(
-        metadata,
-        "Artist"
-    )
-
-    credit = get_metadata_value(
-        metadata,
-        "Credit"
-    )
-
-    licence = get_metadata_value(
-        metadata,
-        "LicenseShortName"
-    )
-
-    licence_url = get_metadata_value(
-        metadata,
-        "LicenseUrl"
-    )
+    artist = get_metadata_value(metadata, "Artist")
+    credit = get_metadata_value(metadata, "Credit")
+    licence = get_metadata_value(metadata, "LicenseShortName")
+    licence_url = get_metadata_value(metadata, "LicenseUrl")
 
     return (
         f"Title: {candidate.get('title', '')}\n"
@@ -847,7 +844,7 @@ def main():
     scenes = load_story()
 
     print("=" * 60)
-    print("OPTIMISED TAMIL SCENE IMAGE DOWNLOAD")
+    print("TAMIL SCENE IMAGE DOWNLOADER - IMPROVED")
     print("=" * 60)
 
     print("Total scenes:", len(scenes))
@@ -858,10 +855,7 @@ def main():
 
     used_titles = set()
 
-    for index, scene in enumerate(
-        scenes,
-        start=1
-    ):
+    for index, scene in enumerate(scenes, start=1):
 
         scene_title = (
             scene.get("scene_title")
@@ -873,29 +867,22 @@ def main():
 
         print()
         print("=" * 60)
-
-        print(
-            f"Processing scene {index}/{len(scenes)}"
-        )
-
+        print(f"Processing scene {index}/{len(scenes)}")
         print("Title:", scene_title)
         print("Query:", query)
 
         if not query:
 
             missing_scenes.append({
-
                 "scene_number": index,
                 "scene_title": scene_title,
                 "reason": "No image search query"
-
             })
 
             continue
 
         destination = (
-            OUTPUT_DIR
-            / f"scene_{index:02d}.jpg"
+            OUTPUT_DIR / f"scene_{index:02d}.jpg"
         )
 
         selected, matched_query = find_and_download_image(
@@ -911,38 +898,28 @@ def main():
             missing_scenes.append({
 
                 "scene_number": index,
-
                 "scene_title": scene_title,
-
                 "search_query": query,
 
                 "reason": (
-                    "No relevant licensed image "
-                    "downloaded within search limits"
+                    "No relevant licensed image passed "
+                    "download and resolution checks"
                 )
 
             })
 
             continue
 
-        used_titles.add(
-            selected["title"]
-        )
+        used_titles.add(selected["title"])
 
         successful_images.append({
 
             "scene_number": index,
-
             "scene_title": scene_title,
-
             "search_query": query,
-
             "matched_search_query": matched_query,
-
             "image_file": str(destination),
-
             "source_title": selected["title"],
-
             "source_url": selected["original_url"],
 
             "license": get_metadata_value(
@@ -951,29 +928,21 @@ def main():
             ),
 
             "width": selected["width"],
-
             "height": selected["height"],
 
         })
 
         attribution_entries.append(
-            f"SCENE {index}\n"
-            f"{attribution_text(selected)}"
+            f"SCENE {index}\n{attribution_text(selected)}"
         )
 
-        print(
-            f"SUCCESS: {destination}"
-        )
+        print("SUCCESS:", destination)
 
     # -----------------------------------------------------
     # SAVE MANIFEST
     # -----------------------------------------------------
 
-    with open(
-        MANIFEST_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
+    with open(MANIFEST_FILE, "w", encoding="utf-8") as file:
 
         json.dump(
             successful_images,
@@ -986,11 +955,7 @@ def main():
     # SAVE MISSING REPORT
     # -----------------------------------------------------
 
-    with open(
-        MISSING_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
+    with open(MISSING_FILE, "w", encoding="utf-8") as file:
 
         json.dump(
             missing_scenes,
@@ -1003,11 +968,7 @@ def main():
     # SAVE ATTRIBUTION
     # -----------------------------------------------------
 
-    with open(
-        ATTRIBUTION_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
+    with open(ATTRIBUTION_FILE, "w", encoding="utf-8") as file:
 
         file.write(
             "\n\n".join(attribution_entries)
@@ -1023,16 +984,8 @@ def main():
     print("=" * 60)
 
     print("Total scenes:", len(scenes))
-
-    print(
-        "Images downloaded:",
-        len(successful_images)
-    )
-
-    print(
-        "Scenes missing:",
-        len(missing_scenes)
-    )
+    print("Images downloaded:", len(successful_images))
+    print("Scenes missing:", len(missing_scenes))
 
     print("Manifest:", MANIFEST_FILE)
     print("Missing report:", MISSING_FILE)
@@ -1054,5 +1007,4 @@ def main():
 
 
 if __name__ == "__main__":
-
     main()
