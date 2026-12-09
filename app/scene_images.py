@@ -1,246 +1,163 @@
 
+import io
 import json
+import math
+import os
 import random
 import re
 import time
-from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
-from PIL import (
-    Image,
-    ImageDraw,
-    ImageEnhance,
-    ImageFilter,
-    ImageOps,
-    UnidentifiedImageError,
-)
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
-# =========================================================
+# ============================================================
 # CONFIGURATION
-# =========================================================
+# ============================================================
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+OUTPUT_DIR = Path("output/scene_images")
+STORY_FILE = Path("output/story/story.json")
 
-STORY_FILE = PROJECT_ROOT / "output" / "story" / "story.json"
-OUTPUT_DIR = PROJECT_ROOT / "output" / "scene_images"
+IMAGE_WIDTH = 1280
+IMAGE_HEIGHT = 720
 
-MANIFEST_FILE = OUTPUT_DIR / "manifest.json"
-MISSING_FILE = OUTPUT_DIR / "missing_scenes.json"
-ATTRIBUTION_FILE = OUTPUT_DIR / "attribution.txt"
-
-OUTPUT_WIDTH = 1280
-OUTPUT_HEIGHT = 720
-
-# Accept smaller images and resize/crop them to 1280x720.
-MIN_WIDTH = 1024
-MIN_HEIGHT = 600
-
+MIN_SOURCE_WIDTH = 800
+MIN_SOURCE_HEIGHT = 450
 MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024
 
-SEARCH_LIMIT = 20
-MAX_RETRIES = 4
-MAX_CANDIDATES_PER_QUERY = 3
-MAX_SEARCHES_PER_SCENE = 3
+SEARCH_LIMIT = 12
+MAX_SEARCHES_PER_SCENE = 2
+MAX_CANDIDATES_PER_QUERY = 2
 
-CONNECT_TIMEOUT = 10
-READ_TIMEOUT = 30
+CONNECT_TIMEOUT = 8
+READ_TIMEOUT = 12
 
-# Wikimedia requests are deliberately spaced out.
-REQUEST_INTERVAL = 2.0
+# Wikimedia request pacing. A 429 disables Commons for the rest
+# of this run; the script never waits for a long Retry-After.
+MIN_REQUEST_INTERVAL = 2.0
 LAST_REQUEST_TIME = 0.0
+COMMONS_DISABLED = False
 
-HEADERS = {
-    "User-Agent": (
-        "TamilTrendYouTube/2.0 "
-        "(educational and creative media project)"
-    ),
-    "Referer": "https://commons.wikimedia.org/",
-}
+USER_AGENT = (
+    "TamilTrendYouTubeAutomation/1.0 "
+    "(educational video project; contact: project maintainer)"
+)
 
-SESSION = requests.Session()
-SESSION.headers.update(HEADERS)
-
-
-# =========================================================
-# ALTERNATIVE SEARCH QUERIES
-# =========================================================
+ALLOWED_LICENSES = (
+    "cc0",
+    "cc by",
+    "cc-by",
+    "public domain",
+    "public-domain",
+)
 
 SPECIAL_SEARCHES = {
-
     "ancient parchment map": [
         "antique map",
-        "historic map parchment",
-        "old map paper",
+        "old parchment map",
+        "historical map",
     ],
-
     "hermit with staff": [
-        "hermit monk portrait",
+        "hermit monk",
+        "Indian sadhu",
         "old man walking stick",
-        "Hindu ascetic sadhu",
     ],
-
     "moonbeam through aperture": [
-        "moonlight through window",
-        "moonlit stone arch",
-        "ray of moonlight window",
+        "moonlight window",
+        "moonlight stone window",
+        "light through stone window",
     ],
-
     "palm leaf manuscript": [
         "palm leaf manuscript India",
         "ola leaf manuscript",
-        "ancient palm leaf book",
-    ],
-
-    "shadow smoke entity": [
-        "dark smoke cloud",
-        "smoke silhouette",
-        "dark fog silhouette",
-    ],
-
-    "golden pollen sparks": [
-        "pollen macro flower",
-        "golden pollen",
-        "flower stamens macro",
-    ],
-
-    "crystal gear mechanism": [
-        "brass gears clockwork",
-        "antique gears mechanism",
-        "clock mechanism",
-    ],
-
-    "roaring underground waterfall": [
-        "cave waterfall",
-        "underground river waterfall",
-        "subterranean waterfall",
-    ],
-
-    "palm leaf manuscript symbols": [
-        "palm leaf manuscript",
-        "ola leaf manuscript",
         "palm leaf book",
     ],
-
-    "cave wall carvings stone": [
-        "Hindu cave temple",
-        "Indian rock cut cave",
-        "cave temple carvings",
+    "shadow smoke entity": [
+        "dark smoke",
+        "smoke silhouette",
+        "black smoke cloud",
     ],
-
-    "archaeologists resting tree map": [
-        "archaeologists outdoors",
-        "archaeological fieldwork",
-        "archaeological excavation",
+    "golden pollen sparks": [
+        "flower pollen macro",
+        "golden flower",
+        "pollen closeup",
     ],
-
-    "candlelight room map": [
-        "candlelit room",
-        "old map candle",
-        "candlelight interior",
+    "crystal gear mechanism": [
+        "antique mechanical gears",
+        "clockwork mechanism",
+        "brass gears",
     ],
-
-    "antique workshop wooden chest": [
-        "wooden chest",
-        "antique wooden chest",
-        "antique workshop",
-    ],
-
-    "parchment map": [
-        "antique map",
-        "old parchment",
-        "parchment manuscript",
-    ],
-
-    "banyan tree stone gateway": [
-        "banyan tree",
-        "stone gateway",
-        "temple gateway",
-    ],
-
-    "granite temple tower steps": [
-        "granite temple",
-        "stone temple tower",
-        "temple steps",
-    ],
-
-    "antique hand mirror brass": [
-        "brass hand mirror",
-        "antique hand mirror",
-        "antique mirror",
+    "roaring underground waterfall": [
+        "underground waterfall",
+        "cave waterfall",
+        "waterfall cave",
     ],
 }
 
+STOPWORDS = {
+    "the", "and", "with", "from", "into", "through",
+    "near", "over", "under", "ancient", "beautiful",
+    "cinematic", "wide", "view", "scene", "image",
+    "background", "dark", "light", "a", "an", "of",
+    "in", "on", "at", "to", "for", "by", "is",
+    "are", "was", "were", "their", "his", "her",
+    "showing", "shows", "looking", "dramatic",
+}
 
-# =========================================================
-# TEXT HELPERS
-# =========================================================
-
-STOPWORDS = set("""
-a an the and or but of to in on at by for from with
-without is are was were be been being this that these
-those it its as into over under through across during
-while when where who which what their his her they
-them he she we you i scene shot camera view angle lens
-frame focus perspective wide close medium macro extreme
-overhead eye level low high front rear side background
-foreground composition cinematic realistic photorealistic
-ultra hyper detailed beautiful dramatic emotional
-mysterious magical atmospheric atmosphere lighting light
-dark glowing bright shadow shadows silhouette action
-dynamic movement moving looking holding held flying
-running walking standing sitting appears appearing shows
-showing filled full empty ancient old new golden silver
-amber indigo delicate intricate ornate vibrant soft warm
-cold
-""".split())
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": USER_AGENT})
 
 
-def clean_text(value):
+# ============================================================
+# GENERAL HELPERS
+# ============================================================
 
-    if not value:
-        return ""
+def log(message):
+    print(message, flush=True)
 
-    value = str(value)
-    value = re.sub(r"<[^>]+>", " ", value)
-    value = re.sub(r"[^a-zA-Z0-9\s-]", " ", value)
+
+def normalize_text(value):
+    value = str(value or "").lower()
+    value = re.sub(r"[^a-z0-9\s-]", " ", value)
     value = re.sub(r"\s+", " ", value)
-
     return value.strip()
 
 
-def normalise(value):
-    return clean_text(value).lower()
+def tokenize(value):
+    words = normalize_text(value).split()
+    return [
+        word for word in words
+        if len(word) > 2 and word not in STOPWORDS
+    ]
 
 
-def extract_subject_terms(value):
-
-    words = normalise(value).split()
-    result = []
-
-    for word in words:
-
-        if len(word) < 3:
-            continue
-
-        if word in STOPWORDS:
-            continue
-
-        if word not in result:
-            result.append(word)
-
-    return result[:8]
+def safe_filename(value):
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(value))
+    return value.strip("_")[:60] or "scene"
 
 
-# =========================================================
-# LOAD STORY
-# =========================================================
+def load_font(size=30):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    ]
+
+    for font_path in candidates:
+        if os.path.exists(font_path):
+            try:
+                return ImageFont.truetype(font_path, size)
+            except Exception:
+                pass
+
+    return ImageFont.load_default()
+
 
 def load_story():
-
     if not STORY_FILE.exists():
         raise FileNotFoundError(
             f"Story file not found: {STORY_FILE}"
@@ -249,107 +166,48 @@ def load_story():
     with open(STORY_FILE, "r", encoding="utf-8") as file:
         story = json.load(file)
 
-    scenes = story.get("scenes")
+    scenes = story.get("scenes", [])
 
     if not isinstance(scenes, list) or not scenes:
-        raise RuntimeError(
-            "Story must contain a non-empty scenes array."
-        )
+        raise ValueError("Story JSON does not contain scenes.")
 
     return scenes
 
 
-# =========================================================
-# SCENE QUERY
-# =========================================================
+# ============================================================
+# WIKIMEDIA REQUEST HANDLING
+# ============================================================
 
-def get_scene_search_query(scene):
-
-    dedicated = (
-        scene.get("image_search_query")
-        or scene.get("visual_subject")
-        or scene.get("search_keywords")
-    )
-
-    if isinstance(dedicated, list):
-        dedicated = " ".join(str(item) for item in dedicated)
-
-    if dedicated:
-        return clean_text(dedicated)
-
-    prompt = (
-        scene.get("visual_prompt_english")
-        or scene.get("visual_prompt")
-        or ""
-    )
-
-    return " ".join(extract_subject_terms(prompt)[:3])
-
-
-def build_search_queries(query):
-
-    key = normalise(query)
-
-    if key in SPECIAL_SEARCHES:
-        queries = SPECIAL_SEARCHES[key]
-
-    else:
-
-        terms = extract_subject_terms(query)
-
-        if not terms:
-            return []
-
-        queries = [
-            " ".join(terms),
-            " ".join(terms[:3]),
-            " ".join(terms[:2]),
-        ]
-
-    result = []
-    seen = set()
-
-    for item in queries:
-
-        item = clean_text(item)
-        item_key = item.lower()
-
-        if item and item_key not in seen:
-            result.append(item)
-            seen.add(item_key)
-
-    return result[:MAX_SEARCHES_PER_SCENE]
-
-
-# =========================================================
-# RATE-LIMITED HTTP REQUEST
-# =========================================================
-
-def wait_before_request():
-
+def pace_commons_requests():
     global LAST_REQUEST_TIME
 
     elapsed = time.monotonic() - LAST_REQUEST_TIME
-    remaining = REQUEST_INTERVAL - elapsed
 
-    if remaining > 0:
-        time.sleep(remaining)
+    if elapsed < MIN_REQUEST_INTERVAL:
+        time.sleep(MIN_REQUEST_INTERVAL - elapsed)
 
     LAST_REQUEST_TIME = time.monotonic()
 
 
-def request_with_retry(url, params=None, stream=False):
+def request_commons(url, params=None, stream=False):
+    """
+    Make a bounded Wikimedia request.
 
-    global LAST_REQUEST_TIME
+    Important:
+    - HTTP 429 disables Commons for the rest of this run.
+    - No long Retry-After waits.
+    - Only one short retry for temporary server/network errors.
+    """
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    global COMMONS_DISABLED
 
-        response = None
+    if COMMONS_DISABLED:
+        return None
+
+    for attempt in range(2):
+        pace_commons_requests()
 
         try:
-
-            wait_before_request()
-
             response = SESSION.get(
                 url,
                 params=params,
@@ -358,123 +216,141 @@ def request_with_retry(url, params=None, stream=False):
             )
 
             if response.status_code == 429:
-
-                retry_after = response.headers.get("Retry-After")
-
-                try:
-                    wait_time = max(10, int(retry_after))
-                except (TypeError, ValueError):
-                    wait_time = 15 * attempt
-
-                wait_time = min(wait_time, 180)
-
-                print(
-                    f"HTTP 429: waiting {wait_time} seconds "
-                    f"(attempt {attempt}/{MAX_RETRIES})"
+                COMMONS_DISABLED = True
+                log(
+                    "WIKIMEDIA RATE LIMIT (429): "
+                    "Disabling Commons requests for the rest of this run. "
+                    "Local fallback images will be generated."
                 )
-
                 response.close()
-                response = None
+                return None
 
-                if attempt < MAX_RETRIES:
-                    time.sleep(wait_time)
-
-                continue
-
-            if response.status_code in (500, 502, 503, 504):
-
-                print(
-                    f"Temporary HTTP {response.status_code}"
-                )
-
+            if response.status_code in (502, 503, 504):
                 response.close()
-                response = None
 
-                if attempt < MAX_RETRIES:
-                    time.sleep(5 * attempt)
+                if attempt == 0:
+                    log(
+                        f"Wikimedia temporary HTTP "
+                        f"{response.status_code}; retrying once."
+                    )
+                    time.sleep(3)
+                    continue
 
-                continue
+                return None
 
             response.raise_for_status()
             return response
 
-        except requests.RequestException as error:
+        except requests.RequestException as exc:
+            if attempt == 0:
+                log(f"Temporary Wikimedia request error: {exc}")
+                time.sleep(2)
+                continue
 
-            if response is not None:
-                response.close()
-
-            print("Request error:", error)
-
-            if attempt < MAX_RETRIES:
-                time.sleep(5 * attempt)
+            log(f"Wikimedia request failed: {exc}")
+            return None
 
     return None
 
 
-# =========================================================
-# LICENCE VALIDATION
-# =========================================================
+# ============================================================
+# SEARCH QUERY CREATION
+# ============================================================
 
-def get_metadata_value(metadata, key):
+def get_scene_search_query(scene):
+    query = scene.get("image_search_query")
 
-    item = metadata.get(key, {})
+    if query and isinstance(query, str):
+        query = query.strip()
 
-    if isinstance(item, dict):
-        return clean_text(item.get("value", ""))
+        if query:
+            return query
 
-    return clean_text(item)
+    visual_prompt = scene.get("visual_prompt", "")
+
+    if not visual_prompt:
+        visual_prompt = scene.get("description", "")
+
+    words = tokenize(visual_prompt)
+
+    if words:
+        return " ".join(words[:4])
+
+    return scene.get("scene_title", "fantasy landscape")
 
 
-def license_is_allowed(metadata):
+def build_search_queries(scene):
+    primary = get_scene_search_query(scene)
 
-    licence = get_metadata_value(
-        metadata,
-        "LicenseShortName"
-    ).lower()
+    queries = [primary]
 
-    usage = get_metadata_value(
-        metadata,
-        "UsageTerms"
-    ).lower()
+    normalized_primary = normalize_text(primary)
 
-    combined = f"{licence} {usage}"
+    for key, alternatives in SPECIAL_SEARCHES.items():
+        if (
+            normalize_text(key) == normalized_primary
+            or normalized_primary in normalize_text(key)
+            or normalize_text(key) in normalized_primary
+        ):
+            queries.extend(alternatives)
+            break
 
-    prohibited_terms = [
-        "noncommercial",
-        "non-commercial",
-        "no derivatives",
-        "no-derivatives",
-        "cc by-nc",
-        "cc-by-nc",
-        "cc by-nd",
-        "cc-by-nd",
-    ]
+    # Keep the original query first and use only one alternative
+    # if a special search mapping exists.
+    unique = []
 
-    if any(term in combined for term in prohibited_terms):
+    for query in queries:
+        query = str(query).strip()
+
+        if query and query.lower() not in {
+            item.lower() for item in unique
+        }:
+            unique.append(query)
+
+    return unique[:MAX_SEARCHES_PER_SCENE]
+
+
+# ============================================================
+# LICENSE VALIDATION
+# ============================================================
+
+def license_is_allowed(license_name, usage_terms):
+    license_text = normalize_text(
+        f"{license_name or ''} {usage_terms or ''}"
+    )
+
+    # Reject restrictive licences before checking allowed text.
+    if "non commercial" in license_text:
         return False
 
-    allowed_terms = [
-        "cc0",
-        "cc by",
-        "cc-by",
-        "public domain",
-        "public domain mark",
-        "pdm",
-    ]
+    if "noncommercial" in license_text:
+        return False
+
+    if "by nc" in license_text or "by-nc" in license_text:
+        return False
+
+    if "no derivatives" in license_text:
+        return False
+
+    if "by nd" in license_text or "by-nd" in license_text:
+        return False
+
+    if "all rights reserved" in license_text:
+        return False
 
     return any(
-        term in combined
-        for term in allowed_terms
+        allowed in license_text
+        for allowed in ALLOWED_LICENSES
     )
 
 
-# =========================================================
-# WIKIMEDIA SEARCH
-# =========================================================
+# ============================================================
+# COMMONS SEARCH
+# ============================================================
 
 def search_commons(query):
-
-    print("Searching Wikimedia:", query)
+    if COMMONS_DISABLED:
+        return []
 
     params = {
         "action": "query",
@@ -484,372 +360,381 @@ def search_commons(query):
         "gsrnamespace": 6,
         "gsrlimit": SEARCH_LIMIT,
         "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-        "iiurlwidth": 2000,
+        "iiprop": "url|size|extmetadata",
+        "iiurlwidth": 1600,
     }
 
-    response = request_with_retry(
-        API_URL,
-        params=params,
-    )
+    response = request_commons(API_URL, params=params)
 
     if response is None:
-        print("Search request failed.")
         return []
 
     try:
-
         data = response.json()
-
     except ValueError:
-
-        print("Invalid Wikimedia response.")
+        log("Wikimedia returned invalid JSON.")
         return []
-
     finally:
-
         response.close()
 
-    pages = (
-        data.get("query", {})
-        .get("pages", {})
-    )
+    pages = data.get("query", {}).get("pages", {})
 
-    candidates = []
+    results = []
 
     for page in pages.values():
+        imageinfo = page.get("imageinfo", [])
 
-        title = clean_text(page.get("title", ""))
-
-        image_info = page.get("imageinfo", [])
-
-        if not image_info:
+        if not imageinfo:
             continue
 
-        info = image_info[0]
+        info = imageinfo[0]
         metadata = info.get("extmetadata", {})
 
-        if not license_is_allowed(metadata):
+        license_name = (
+            metadata.get("LicenseShortName", {}).get("value", "")
+        )
+
+        usage_terms = (
+            metadata.get("UsageTerms", {}).get("value", "")
+        )
+
+        if not license_is_allowed(license_name, usage_terms):
             continue
 
-        thumbnail = info.get("thumburl")
-        original = info.get("url")
+        width = info.get("width", 0)
+        height = info.get("height", 0)
 
-        if not thumbnail and not original:
+        if width < MIN_SOURCE_WIDTH or height < MIN_SOURCE_HEIGHT:
             continue
 
-        candidates.append({
+        title = page.get("title", "")
 
+        description = (
+            metadata.get("ImageDescription", {}).get("value", "")
+        )
+
+        description = re.sub(
+            r"<[^>]+>", " ", str(description)
+        )
+
+        thumbnail_url = info.get("thumburl")
+        original_url = info.get("url")
+
+        download_url = thumbnail_url or original_url
+
+        if not download_url:
+            continue
+
+        results.append({
             "title": title,
-            "url": thumbnail or original,
-            "original_image_url": original,
-            "original_url": info.get("descriptionurl", ""),
-            "metadata": metadata,
-            "width": info.get("width", 0),
-            "height": info.get("height", 0),
-
+            "description": description,
+            "url": download_url,
+            "original_url": original_url or download_url,
+            "page_url": (
+                "https://commons.wikimedia.org/wiki/"
+                + quote(title.replace(" ", "_"))
+            ),
+            "license": license_name or usage_terms,
+            "width": width,
+            "height": height,
         })
 
-    print("Licensed candidates:", len(candidates))
-
-    return candidates
+    return results
 
 
-# =========================================================
-# RELEVANCE SCORING
-# =========================================================
+# ============================================================
+# IMAGE RELEVANCE
+# ============================================================
 
-def candidate_relevance(candidate, query):
+def candidate_relevance(candidate, query, scene_title):
+    query_terms = set(tokenize(query))
 
-    terms = extract_subject_terms(query)
+    candidate_text = normalize_text(
+        candidate.get("title", "")
+        + " "
+        + candidate.get("description", "")
+    )
 
-    if not terms:
+    title_text = normalize_text(candidate.get("title", ""))
+
+    if not query_terms:
         return 0
 
-    title = normalise(candidate.get("title", ""))
+    matched_terms = {
+        term for term in query_terms
+        if term in candidate_text
+    }
 
-    metadata = candidate.get("metadata", {})
+    title_matches = {
+        term for term in query_terms
+        if term in title_text
+    }
 
-    description = normalise(
-        get_metadata_value(metadata, "ImageDescription")
-    )
+    # Reject weak one-word matches.
+    required_matches = 2 if len(query_terms) >= 2 else 1
 
-    categories = normalise(
-        get_metadata_value(metadata, "Categories")
-    )
-
-    title_matches = [
-        term for term in terms if term in title
-    ]
-
-    description_matches = [
-        term for term in terms
-        if term in description or term in categories
-    ]
-
-    all_matches = set(title_matches + description_matches)
-
-    # At least one actual subject match is required.
-    if not all_matches:
+    if len(matched_terms) < required_matches:
         return 0
 
-    score = (
-        len(title_matches) * 6
-        + len(description_matches) * 2
-        + min(len(all_matches), 5)
+    if not title_matches:
+        return 0
+
+    score = len(matched_terms) * 10
+    score += len(title_matches) * 5
+
+    scene_terms = set(tokenize(scene_title))
+
+    scene_matches = scene_terms.intersection(
+        set(tokenize(candidate_text))
     )
+
+    score += len(scene_matches) * 2
 
     width = candidate.get("width", 0)
     height = candidate.get("height", 0)
 
-    if width >= 1920 and height >= 1080:
-        score += 3
-    elif width >= MIN_WIDTH and height >= MIN_HEIGHT:
-        score += 1
+    if width and height:
+        ratio = width / height
+
+        if 1.5 <= ratio <= 2.0:
+            score += 5
+        elif ratio < 1.0:
+            score -= 5
 
     return score
 
 
-def rank_candidates(candidates, query, used_titles):
-
+def rank_candidates(candidates, query, scene_title):
     ranked = []
 
     for candidate in candidates:
-
-        if candidate["title"] in used_titles:
-            continue
-
-        score = candidate_relevance(candidate, query)
+        score = candidate_relevance(
+            candidate,
+            query,
+            scene_title
+        )
 
         if score > 0:
             ranked.append((score, candidate))
 
-    ranked.sort(
-        key=lambda item: item[0],
-        reverse=True
-    )
+    ranked.sort(key=lambda item: item[0], reverse=True)
 
     return [item[1] for item in ranked]
 
 
-# =========================================================
-# DOWNLOAD AND STANDARDISE IMAGE
-# =========================================================
+# ============================================================
+# IMAGE DOWNLOAD AND PROCESSING
+# ============================================================
 
-def download_from_url(url, destination):
+def prepare_image(image_bytes, output_path):
+    try:
+        image = Image.open(io.BytesIO(image_bytes))
+        image.load()
 
-    response = request_with_retry(
-        url,
-        stream=True,
+        if image.width < MIN_SOURCE_WIDTH:
+            return False
+
+        if image.height < MIN_SOURCE_HEIGHT:
+            return False
+
+        image = image.convert("RGB")
+
+        source_ratio = image.width / image.height
+        target_ratio = IMAGE_WIDTH / IMAGE_HEIGHT
+
+        # Crop to 16:9 without stretching or distorting.
+        if source_ratio > target_ratio:
+            new_width = int(image.height * target_ratio)
+            left = (image.width - new_width) // 2
+
+            image = image.crop((
+                left,
+                0,
+                left + new_width,
+                image.height,
+            ))
+
+        else:
+            new_height = int(image.width / target_ratio)
+            top = (image.height - new_height) // 2
+
+            image = image.crop((
+                0,
+                top,
+                image.width,
+                top + new_height,
+            ))
+
+        image = image.resize(
+            (IMAGE_WIDTH, IMAGE_HEIGHT),
+            Image.Resampling.LANCZOS
+        )
+
+        image.save(
+            output_path,
+            "JPEG",
+            quality=90,
+            optimize=True
+        )
+
+        return True
+
+    except Exception as exc:
+        log(f"Image processing failed: {exc}")
+        return False
+
+
+def download_candidate(candidate, output_path):
+    if COMMONS_DISABLED:
+        return False
+
+    response = request_commons(
+        candidate["url"],
+        stream=True
     )
 
     if response is None:
         return False
 
-    temporary_file = destination.with_suffix(".download")
-
     try:
-
-        content_type = response.headers.get(
-            "Content-Type", ""
-        ).lower()
-
-        if not content_type.startswith("image/"):
-
-            print("Rejected content type:", content_type)
-            return False
-
         content = bytearray()
 
-        for chunk in response.iter_content(chunk_size=65536):
-
+        for chunk in response.iter_content(1024 * 64):
             if not chunk:
                 continue
 
             content.extend(chunk)
 
             if len(content) > MAX_DOWNLOAD_BYTES:
-
-                print("Image exceeds maximum download size.")
+                log("Skipping image larger than 30 MB.")
                 return False
 
         if not content:
             return False
 
-        with open(temporary_file, "wb") as file:
-            file.write(content)
+        return prepare_image(bytes(content), output_path)
 
-        with Image.open(temporary_file) as image:
-            image.verify()
-
-        with Image.open(temporary_file) as image:
-
-            width, height = image.size
-
-            if width < MIN_WIDTH or height < MIN_HEIGHT:
-
-                print(
-                    f"Resolution rejected: {width}x{height}"
-                )
-
-                return False
-
-            # Crop and resize to consistent 16:9 dimensions.
-            standardised = ImageOps.fit(
-                image.convert("RGB"),
-                (OUTPUT_WIDTH, OUTPUT_HEIGHT),
-                method=Image.Resampling.LANCZOS,
-                centering=(0.5, 0.5),
-            )
-
-            standardised = ImageEnhance.Contrast(
-                standardised
-            ).enhance(1.04)
-
-            standardised.save(
-                destination,
-                "JPEG",
-                quality=91,
-                optimize=True,
-            )
-
-        print(
-            f"Validated and resized: {width}x{height} "
-            f"-> {OUTPUT_WIDTH}x{OUTPUT_HEIGHT}"
-        )
-
-        return True
-
-    except (
-        requests.RequestException,
-        UnidentifiedImageError,
-        OSError,
-        ValueError,
-    ) as error:
-
-        print("Image validation error:", error)
+    except Exception as exc:
+        log(f"Image download failed: {exc}")
         return False
 
     finally:
-
         response.close()
 
-        if temporary_file.exists():
-            temporary_file.unlink()
 
+def find_and_download_image(scene, output_path):
+    scene_title = scene.get("scene_title", "Untitled scene")
+    queries = build_search_queries(scene)
 
-def download_image(candidate, destination):
+    for query in queries:
+        if COMMONS_DISABLED:
+            return None
 
-    urls = []
+        log(f"Searching Commons: {query}")
 
-    if candidate.get("url"):
-        urls.append(candidate["url"])
+        candidates = search_commons(query)
 
-    original = candidate.get("original_image_url")
-
-    if original and original not in urls:
-        urls.append(original)
-
-    for index, url in enumerate(urls, start=1):
-
-        print(f"Download URL {index}/{len(urls)}")
-
-        if download_from_url(url, destination):
-            return True
-
-    return False
-
-
-# =========================================================
-# FIND AND DOWNLOAD LICENSED IMAGE
-# =========================================================
-
-def find_and_download_image(
-    query,
-    destination,
-    used_titles,
-):
-
-    searches = build_search_queries(query)
-
-    for search_index, search_query in enumerate(
-        searches,
-        start=1,
-    ):
-
-        print(
-            f"Search {search_index}/{len(searches)}: "
-            f"{search_query}"
-        )
-
-        candidates = search_commons(search_query)
+        if not candidates:
+            continue
 
         ranked = rank_candidates(
             candidates,
-            search_query,
-            used_titles,
+            query,
+            scene_title
         )
 
-        print("Relevant candidates:", len(ranked))
+        if not ranked:
+            log("No sufficiently relevant licensed candidates.")
+            continue
 
-        ranked = ranked[:MAX_CANDIDATES_PER_QUERY]
+        for candidate in ranked[:MAX_CANDIDATES_PER_QUERY]:
+            if COMMONS_DISABLED:
+                return None
 
-        for candidate_index, candidate in enumerate(
-            ranked,
-            start=1,
-        ):
-
-            print(
-                f"Candidate {candidate_index}/{len(ranked)}: "
-                f"{candidate['title']}"
+            log(
+                "Checking candidate: "
+                + candidate.get("title", "Unknown")
             )
 
-            if download_image(candidate, destination):
-                return candidate, search_query
+            if download_candidate(candidate, output_path):
+                candidate["matched_search_query"] = query
+                return candidate
 
-            print("Candidate failed.")
-
-        # Pause between searches.
-        time.sleep(2)
-
-    return None, None
+    return None
 
 
-# =========================================================
-# ORIGINAL FALLBACK ILLUSTRATIONS
-# =========================================================
+# ============================================================
+# ORIGINAL LOCAL FALLBACK IMAGE GENERATOR
+# ============================================================
 
-def make_gradient(width, height, top, bottom):
+def draw_gradient(width, height, seed):
+    random.seed(seed)
+
+    top = (
+        random.randint(5, 25),
+        random.randint(8, 25),
+        random.randint(25, 55),
+    )
+
+    bottom = (
+        random.randint(15, 45),
+        random.randint(15, 35),
+        random.randint(35, 70),
+    )
 
     image = Image.new("RGB", (width, height))
-    draw = ImageDraw.Draw(image)
+    pixels = image.load()
 
     for y in range(height):
-
         ratio = y / max(1, height - 1)
 
-        colour = tuple(
+        color = tuple(
             int(top[i] * (1 - ratio) + bottom[i] * ratio)
             for i in range(3)
         )
 
-        draw.line(
-            (0, y, width, y),
-            fill=colour,
-        )
+        for x in range(width):
+            pixels[x, y] = color
 
     return image
 
 
-def add_stars(draw, seed, count=100):
+def add_glow(image, center, radius, color):
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
 
-    rng = random.Random(seed)
+    cx, cy = center
+
+    for r in range(radius, 0, -12):
+        alpha = int(3 + 18 * (1 - r / radius))
+
+        draw.ellipse(
+            (
+                cx - r,
+                cy - r,
+                cx + r,
+                cy + r,
+            ),
+            fill=(*color, alpha)
+        )
+
+    overlay = overlay.filter(ImageFilter.GaussianBlur(35))
+
+    image_rgba = image.convert("RGBA")
+    image_rgba.alpha_composite(overlay)
+
+    return image_rgba.convert("RGB")
+
+
+def draw_stars(draw, seed, count=100):
+    random.seed(seed)
 
     for _ in range(count):
+        x = random.randint(0, IMAGE_WIDTH - 1)
+        y = random.randint(0, IMAGE_HEIGHT - 1)
+        radius = random.choice([1, 1, 2, 3])
 
-        x = rng.randint(0, OUTPUT_WIDTH - 1)
-        y = rng.randint(10, 530)
-        radius = rng.choice([1, 1, 2, 3])
+        brightness = random.randint(130, 240)
 
         draw.ellipse(
             (
@@ -858,795 +743,700 @@ def add_stars(draw, seed, count=100):
                 x + radius,
                 y + radius,
             ),
-            fill=(210, 218, 230),
-        )
-
-
-def draw_mountains(draw):
-
-    draw.polygon(
-        [
-            (0, 520),
-            (190, 290),
-            (370, 500),
-            (570, 250),
-            (790, 520),
-            (1010, 300),
-            (1280, 530),
-            (1280, 720),
-            (0, 720),
-        ],
-        fill=(31, 48, 65),
-    )
-
-    draw.polygon(
-        [
-            (0, 590),
-            (260, 430),
-            (470, 590),
-            (720, 390),
-            (960, 590),
-            (1140, 440),
-            (1280, 570),
-            (1280, 720),
-            (0, 720),
-        ],
-        fill=(17, 29, 43),
-    )
-
-
-def draw_temple(draw):
-
-    draw.rectangle(
-        (480, 410, 800, 720),
-        fill=(32, 35, 43),
-    )
-
-    draw.polygon(
-        [
-            (445, 410),
-            (640, 210),
-            (835, 410),
-        ],
-        fill=(49, 51, 58),
-    )
-
-    draw.rectangle(
-        (595, 490, 685, 720),
-        fill=(9, 13, 22),
-    )
-
-    for y in range(285, 405, 30):
-
-        width = 220 - (y - 285)
-
-        draw.rectangle(
-            (
-                640 - width // 2,
-                y,
-                640 + width // 2,
-                y + 12,
-            ),
-            fill=(75, 74, 76),
-        )
-
-
-def draw_gear(draw, cx, cy, radius, colour):
-
-    teeth = 12
-    points = []
-
-    for i in range(teeth * 4):
-
-        angle = (i / (teeth * 4)) * 6.2831853
-
-        r = radius if i % 4 in (0, 1) else radius * 0.82
-
-        points.append(
-            (
-                cx + int(r * __import__("math").cos(angle)),
-                cy + int(r * __import__("math").sin(angle)),
+            fill=(
+                brightness,
+                brightness,
+                min(255, brightness + 10),
             )
         )
 
-    draw.polygon(points, fill=colour)
+
+def draw_mountains(draw, seed):
+    random.seed(seed)
+
+    points = [(0, 560)]
+
+    for x in range(0, IMAGE_WIDTH + 100, 100):
+        y = random.randint(380, 570)
+        points.append((x, y))
+
+    points.extend([
+        (IMAGE_WIDTH, IMAGE_HEIGHT),
+        (0, IMAGE_HEIGHT),
+    ])
+
+    draw.polygon(points, fill=(12, 18, 35))
+
+
+def draw_temple(draw):
+    base_y = 570
+
+    draw.rectangle(
+        (430, 360, 850, base_y),
+        fill=(30, 32, 52)
+    )
+
+    draw.polygon(
+        [
+            (430, 360),
+            (640, 180),
+            (850, 360),
+        ],
+        fill=(42, 44, 66)
+    )
+
+    draw.rectangle(
+        (590, 440, 690, base_y),
+        fill=(10, 12, 25)
+    )
+
+    for x in (490, 770):
+        draw.rectangle(
+            (x, 410, x + 35, base_y),
+            fill=(65, 55, 54)
+        )
+
+
+def draw_person(draw):
+    # A symbolic silhouette, not a realistic human photograph.
+    draw.ellipse(
+        (600, 280, 680, 360),
+        fill=(8, 10, 20)
+    )
+
+    draw.polygon(
+        [
+            (600, 345),
+            (680, 345),
+            (735, 600),
+            (545, 600),
+        ],
+        fill=(8, 10, 20)
+    )
+
+    draw.line(
+        (680, 390, 760, 580),
+        fill=(110, 85, 55),
+        width=8
+    )
+
+
+def draw_map(draw):
+    parchment = (172, 137, 85)
+    draw.rounded_rectangle(
+        (250, 210, 1030, 570),
+        radius=22,
+        fill=parchment,
+        outline=(225, 190, 125),
+        width=8
+    )
+
+    for i in range(6):
+        x = 340 + i * 105
+        y = 280 + (i % 2) * 90
+
+        draw.line(
+            (x, y, x + 90, y + 50),
+            fill=(95, 65, 40),
+            width=5
+        )
 
     draw.ellipse(
-        (
-            cx - radius * 0.55,
-            cy - radius * 0.55,
-            cx + radius * 0.55,
-            cy + radius * 0.55,
-        ),
-        fill=(24, 30, 42),
-        outline=(190, 154, 93),
-        width=8,
+        (800, 350, 850, 400),
+        outline=(95, 35, 25),
+        width=6
+    )
+
+
+def draw_book(draw):
+    draw.polygon(
+        [(280, 320), (630, 260), (640, 540), (300, 590)],
+        fill=(135, 86, 48),
+        outline=(220, 180, 110)
+    )
+
+    draw.polygon(
+        [(640, 260), (1000, 320), (980, 590), (640, 540)],
+        fill=(155, 105, 60),
+        outline=(220, 180, 110)
+    )
+
+    for y in range(350, 520, 35):
+        draw.line(
+            (350, y, 590, y - 30),
+            fill=(65, 40, 25),
+            width=3
+        )
+
+        draw.line(
+            (690, y - 30, 930, y),
+            fill=(65, 40, 25),
+            width=3
+        )
+
+
+def draw_gears(draw):
+    def gear(cx, cy, radius, teeth, fill):
+        for i in range(teeth):
+            angle = (2 * math.pi * i) / teeth
+
+            x = cx + math.cos(angle) * radius
+            y = cy + math.sin(angle) * radius
+
+            draw.rectangle(
+                (
+                    x - 15,
+                    y - 15,
+                    x + 15,
+                    y + 15,
+                ),
+                fill=fill
+            )
+
+        draw.ellipse(
+            (
+                cx - radius,
+                cy - radius,
+                cx + radius,
+                cy + radius,
+            ),
+            outline=fill,
+            width=18
+        )
+
+        draw.ellipse(
+            (
+                cx - 25,
+                cy - 25,
+                cx + 25,
+                cy + 25,
+            ),
+            fill=(12, 18, 35),
+            outline=fill,
+            width=8
+        )
+
+    gear(500, 390, 120, 12, (170, 125, 65))
+    gear(760, 440, 90, 10, (195, 155, 85))
+
+
+def draw_waterfall(draw):
+    draw.polygon(
+        [
+            (280, 180),
+            (1000, 180),
+            (1120, 620),
+            (160, 620),
+        ],
+        fill=(25, 35, 55)
+    )
+
+    draw.polygon(
+        [
+            (520, 200),
+            (760, 200),
+            (850, 590),
+            (430, 590),
+        ],
+        fill=(85, 155, 185)
     )
 
     draw.ellipse(
-        (
-            cx - 12,
-            cy - 12,
-            cx + 12,
-            cy + 12,
-        ),
-        fill=(225, 190, 115),
+        (350, 530, 950, 680),
+        fill=(45, 105, 145)
     )
 
+    for x in range(500, 800, 45):
+        draw.line(
+            (x, 230, x + random.randint(-20, 20), 570),
+            fill=(180, 220, 230),
+            width=5
+        )
 
-def create_fallback_illustration(scene, index, destination):
 
-    title = clean_text(
-        scene.get("scene_title")
-        or scene.get("title")
-        or ""
+def draw_flower(draw, seed):
+    random.seed(seed)
+
+    cx, cy = 640, 400
+
+    for i in range(12):
+        angle = (2 * math.pi * i) / 12
+
+        x = cx + math.cos(angle) * 95
+        y = cy + math.sin(angle) * 95
+
+        draw.ellipse(
+            (x - 50, y - 70, x + 50, y + 70),
+            fill=(210, 160, 65),
+            outline=(245, 210, 120),
+            width=3
+        )
+
+    draw.ellipse(
+        (cx - 55, cy - 55, cx + 55, cy + 55),
+        fill=(95, 55, 25)
     )
 
+    for _ in range(70):
+        x = random.randint(300, 980)
+        y = random.randint(180, 600)
+
+        draw.ellipse(
+            (x, y, x + 4, y + 4),
+            fill=(245, 205, 95)
+        )
+
+
+def draw_smoke(image, seed):
+    random.seed(seed)
+
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    for _ in range(45):
+        x = random.randint(300, 980)
+        y = random.randint(180, 650)
+        radius = random.randint(25, 100)
+
+        draw.ellipse(
+            (
+                x - radius,
+                y - radius,
+                x + radius,
+                y + radius,
+            ),
+            fill=(
+                random.randint(35, 80),
+                random.randint(35, 80),
+                random.randint(45, 95),
+                random.randint(15, 45),
+            )
+        )
+
+    overlay = overlay.filter(ImageFilter.GaussianBlur(28))
+
+    result = image.convert("RGBA")
+    result.alpha_composite(overlay)
+
+    return result.convert("RGB")
+
+
+def generate_fallback_image(scene, output_path, scene_number):
+    """
+    Generate an original illustrated background using Pillow.
+    This is not a real photograph or AI-generated photorealistic image.
+    """
+
+    seed = scene_number * 137
+
+    title = str(scene.get("scene_title", "Fantasy Scene"))
     query = get_scene_search_query(scene)
 
-    prompt = clean_text(
-        scene.get("visual_prompt_english")
-        or scene.get("visual_prompt")
-        or ""
+    text = normalize_text(title + " " + query)
+
+    image = draw_gradient(
+        IMAGE_WIDTH,
+        IMAGE_HEIGHT,
+        seed
     )
 
-    combined = f"{title} {query} {prompt}".lower()
-
-    image = make_gradient(
-        OUTPUT_WIDTH,
-        OUTPUT_HEIGHT,
-        (18, 26, 51),
-        (4, 10, 23),
+    image = add_glow(
+        image,
+        (640, 300),
+        420,
+        (95, 85, 155)
     )
 
     draw = ImageDraw.Draw(image)
 
-    add_stars(draw, index)
+    draw_stars(draw, seed)
 
-    # Moon and distant landscape.
-    draw.ellipse(
-        (900, 90, 1040, 230),
-        fill=(211, 204, 177),
-    )
+    if "map" in text or "parchment" in text:
+        draw_map(draw)
 
-    draw_mountains(draw)
+    elif (
+        "hermit" in text
+        or "sadhu" in text
+        or "monk" in text
+        or "man" in text
+        or "person" in text
+    ):
+        draw_mountains(draw, seed)
+        draw_person(draw)
 
-    if any(word in combined for word in [
-        "map", "parchment", "antique map"
-    ]):
-
-        # Ancient parchment map.
-        draw.rounded_rectangle(
-            (240, 125, 1040, 600),
-            radius=22,
-            fill=(184, 147, 91),
-            outline=(235, 204, 146),
-            width=12,
-        )
+    elif (
+        "moon" in text
+        or "window" in text
+        or "beam" in text
+        or "aperture" in text
+    ):
+        draw_mountains(draw, seed)
 
         draw.rectangle(
-            (275, 160, 1005, 565),
-            fill=(207, 174, 118),
+            (470, 180, 810, 550),
+            outline=(170, 175, 205),
+            width=18
         )
 
-        map_draw = ImageDraw.Draw(image)
-
-        map_draw.line(
-            [
-                (350, 470),
-                (450, 350),
-                (580, 400),
-                (690, 250),
-                (830, 350),
-                (930, 210),
-            ],
-            fill=(100, 65, 39),
-            width=8,
+        draw.line(
+            (640, 190, 640, 550),
+            fill=(185, 195, 225),
+            width=10
         )
 
-        for x, y in [
-            (350, 470),
-            (580, 400),
-            (690, 250),
-            (830, 350),
-        ]:
-
-            map_draw.ellipse(
-                (x - 10, y - 10, x + 10, y + 10),
-                fill=(115, 47, 34),
-            )
-
-    elif any(word in combined for word in [
-        "hermit", "sadhu", "staff", "monk", "walking stick"
-    ]):
-
-        # Hermit silhouette with staff.
-        draw.ellipse(
-            (565, 185, 715, 340),
-            fill=(12, 15, 24),
+        draw.line(
+            (480, 365, 800, 365),
+            fill=(185, 195, 225),
+            width=10
         )
 
         draw.polygon(
             [
-                (570, 300),
-                (710, 300),
-                (820, 690),
-                (440, 690),
+                (640, 190),
+                (810, 550),
+                (470, 550),
             ],
-            fill=(15, 19, 28),
+            fill=(100, 115, 160)
         )
 
-        draw.line(
-            (790, 260, 850, 670),
-            fill=(143, 100, 55),
-            width=15,
-        )
+    elif (
+        "manuscript" in text
+        or "palm" in text
+        or "book" in text
+        or "leaf" in text
+    ):
+        draw_book(draw)
 
-        draw.line(
-            (560, 390, 430, 560),
-            fill=(15, 19, 28),
-            width=42,
-        )
-
-    elif any(word in combined for word in [
-        "moonbeam", "moonlight", "aperture", "window", "ray"
-    ]):
-
-        # Stone window and moonbeam.
-        draw.rectangle(
-            (350, 130, 930, 720),
-            fill=(57, 60, 70),
-        )
-
-        draw.rectangle(
-            (480, 210, 800, 600),
-            fill=(4, 10, 26),
-        )
-
-        draw.polygon(
-            [
-                (570, 210),
-                (720, 210),
-                (1080, 720),
-                (360, 720),
-            ],
-            fill=(93, 110, 139),
-        )
-
-        draw.ellipse(
-            (605, 90, 740, 225),
-            fill=(228, 218, 185),
-        )
-
-    elif any(word in combined for word in [
-        "palm", "manuscript", "ola leaf", "parchment symbols"
-    ]):
-
-        # Palm-leaf manuscript.
-        for y in range(270, 540, 38):
-
-            draw.rounded_rectangle(
-                (240, y, 1040, y + 24),
-                radius=8,
-                fill=(174, 135, 76),
-                outline=(225, 187, 118),
-                width=2,
-            )
-
-            for x in range(300, 970, 45):
-
-                draw.line(
-                    (x, y + 8, x + 18, y + 17),
-                    fill=(69, 46, 32),
-                    width=3,
-                )
-
-        draw.ellipse(
-            (620, 110, 660, 150),
-            fill=(110, 72, 43),
-        )
-
-    elif any(word in combined for word in [
-        "smoke", "shadow", "entity", "demon", "dark fog"
-    ]):
-
-        # Blurred shadow creature.
-        overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-        overlay_draw = ImageDraw.Draw(overlay)
-
-        for radius in range(180, 35, -15):
-
-            overlay_draw.ellipse(
-                (
-                    640 - radius,
-                    350 - radius,
-                    640 + radius,
-                    350 + radius,
-                ),
-                fill=(5, 5, 13, 12),
-            )
-
-        overlay_draw.ellipse(
-            (520, 170, 760, 540),
-            fill=(8, 9, 20, 230),
-        )
-
-        overlay_draw.ellipse(
-            (570, 300, 610, 325),
-            fill=(238, 95, 58, 255),
-        )
-
-        overlay_draw.ellipse(
-            (670, 300, 710, 325),
-            fill=(238, 95, 58, 255),
-        )
-
-        overlay = overlay.filter(
-            ImageFilter.GaussianBlur(18)
-        )
-
-        image = Image.alpha_composite(
-            image.convert("RGBA"),
-            overlay,
-        ).convert("RGB")
-
+    elif (
+        "smoke" in text
+        or "shadow" in text
+        or "entity" in text
+    ):
+        image = draw_smoke(image, seed)
         draw = ImageDraw.Draw(image)
+        draw_person(draw)
 
-    elif any(word in combined for word in [
-        "pollen", "flower", "herb", "golden", "plant"
-    ]):
+    elif (
+        "flower" in text
+        or "pollen" in text
+        or "golden" in text
+        or "spark" in text
+    ):
+        draw_flower(draw, seed)
 
-        # Glowing flower and medicinal herbs.
-        for angle in range(0, 360, 45):
+    elif (
+        "gear" in text
+        or "crystal" in text
+        or "mechanism" in text
+        or "clockwork" in text
+    ):
+        draw_gears(draw)
 
-            import math
-
-            rad = math.radians(angle)
-
-            cx = 640 + int(math.cos(rad) * 100)
-            cy = 350 + int(math.sin(rad) * 100)
-
-            draw.ellipse(
-                (cx - 65, cy - 45, cx + 65, cy + 45),
-                fill=(191, 146, 62),
-                outline=(236, 203, 125),
-                width=4,
-            )
-
-        draw.ellipse(
-            (595, 305, 685, 395),
-            fill=(75, 48, 24),
-            outline=(248, 205, 90),
-            width=8,
-        )
-
-        draw.line(
-            (640, 400, 600, 690),
-            fill=(64, 119, 69),
-            width=14,
-        )
-
-        draw.line(
-            (615, 530, 480, 460),
-            fill=(69, 137, 74),
-            width=12,
-        )
-
-        draw.line(
-            (620, 575, 780, 480),
-            fill=(69, 137, 74),
-            width=12,
-        )
-
-        rng = random.Random(index)
-
-        for _ in range(100):
-
-            x = rng.randint(350, 930)
-            y = rng.randint(170, 600)
-
-            draw.ellipse(
-                (x, y, x + 4, y + 4),
-                fill=(247, 201, 100),
-            )
-
-    elif any(word in combined for word in [
-        "gear", "clockwork", "mechanism", "crystal", "dial"
-    ]):
-
-        # Clockwork mechanism.
-        draw_gear(draw, 470, 370, 170, (156, 111, 57))
-        draw_gear(draw, 760, 300, 130, (188, 147, 83))
-        draw_gear(draw, 780, 560, 105, (120, 94, 63))
-
-        draw.ellipse(
-            (590, 420, 690, 520),
-            fill=(12, 20, 35),
-            outline=(228, 185, 103),
-            width=8,
-        )
-
-    elif any(word in combined for word in [
-        "waterfall", "cave", "underground", "river"
-    ]):
-
-        # Cave waterfall.
-        draw.arc(
-            (190, 70, 1090, 920),
-            180,
-            360,
-            fill=(92, 103, 119),
-            width=90,
-        )
-
-        draw.polygon(
-            [
-                (0, 260),
-                (210, 90),
-                (380, 260),
-                (450, 720),
-                (0, 720),
-            ],
-            fill=(24, 32, 45),
-        )
-
-        draw.polygon(
-            [
-                (1280, 230),
-                (1080, 80),
-                (930, 260),
-                (850, 720),
-                (1280, 720),
-            ],
-            fill=(24, 32, 45),
-        )
-
-        draw.polygon(
-            [
-                (565, 160),
-                (715, 160),
-                (770, 650),
-                (520, 650),
-            ],
-            fill=(73, 150, 193),
-        )
-
-        draw.ellipse(
-            (380, 610, 900, 790),
-            fill=(45, 119, 158),
-        )
-
-        for x in [570, 620, 680, 725]:
-            draw.line(
-                (x, 200, x + 15, 620),
-                fill=(154, 213, 226),
-                width=8,
-            )
-
-    elif any(word in combined for word in [
-        "temple", "stone", "gateway", "shrine"
-    ]):
-
-        draw_temple(draw)
+    elif (
+        "waterfall" in text
+        or "cave" in text
+        or "underground" in text
+    ):
+        draw_waterfall(draw)
 
     else:
-
-        # General fantasy landscape.
+        draw_mountains(draw, seed)
         draw_temple(draw)
 
-        draw.ellipse(
-            (590, 300, 690, 400),
-            fill=(190, 148, 80),
-        )
-
-    # Cinematic dark border.
+    # Add a subtle dark overlay for a cinematic title area.
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay)
 
     overlay_draw.rectangle(
-        (0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT),
-        outline=(0, 0, 0, 100),
-        width=30,
+        (0, 625, IMAGE_WIDTH, IMAGE_HEIGHT),
+        fill=(0, 0, 0, 105)
     )
 
-    image = Image.alpha_composite(
-        image.convert("RGBA"),
-        overlay,
-    ).convert("RGB")
+    image_rgba = image.convert("RGBA")
+    image_rgba.alpha_composite(overlay)
+    image = image_rgba.convert("RGB")
+
+    draw = ImageDraw.Draw(image)
+
+    font = load_font(25)
+    small_font = load_font(18)
+
+    # English scene title is used because the GitHub runner may not
+    # have a Tamil font installed.
+    title_display = title[:75]
+
+    draw.text(
+        (45, 640),
+        title_display,
+        font=font,
+        fill=(245, 235, 210),
+        stroke_width=1,
+        stroke_fill=(15, 15, 25)
+    )
+
+    draw.text(
+        (45, 685),
+        f"ORIGINAL ILLUSTRATION  |  SCENE {scene_number:02d}",
+        font=small_font,
+        fill=(190, 190, 205)
+    )
 
     image.save(
-        destination,
+        output_path,
         "JPEG",
         quality=92,
-        optimize=True,
+        optimize=True
     )
 
-    print("ORIGINAL FALLBACK ILLUSTRATION CREATED:", destination)
-
-    return True
+    return output_path.exists()
 
 
-# =========================================================
+# ============================================================
 # ATTRIBUTION
-# =========================================================
+# ============================================================
 
-def attribution_text(candidate):
+def write_attribution(manifest):
+    lines = [
+        "TAMIL TREND YOUTUBE - IMAGE ATTRIBUTION",
+        "=" * 55,
+        "",
+        "Wikimedia Commons images:",
+        "",
+    ]
 
-    metadata = candidate.get("metadata", {})
+    commons_entries = [
+        item for item in manifest
+        if item.get("image_source") == "wikimedia_commons"
+    ]
 
-    artist = get_metadata_value(metadata, "Artist")
-    credit = get_metadata_value(metadata, "Credit")
-    licence = get_metadata_value(metadata, "LicenseShortName")
-    licence_url = get_metadata_value(metadata, "LicenseUrl")
+    if not commons_entries:
+        lines.append("No Wikimedia Commons images were used.")
+    else:
+        for item in commons_entries:
+            lines.extend([
+                f"Scene: {item['scene_number']} - {item['scene_title']}",
+                f"Title: {item.get('source_title', '')}",
+                f"Source: {item.get('source_url', '')}",
+                f"License: {item.get('license', '')}",
+                "",
+            ])
 
-    return (
-        f"Title: {candidate.get('title', '')}\n"
-        f"Artist: {artist or 'Not supplied'}\n"
-        f"Credit: {credit or 'Not supplied'}\n"
-        f"Licence: {licence or 'Not supplied'}\n"
-        f"Licence URL: {licence_url or 'Not supplied'}\n"
-        f"Source: {candidate.get('original_url', '')}\n"
-    )
+    lines.extend([
+        "",
+        "Generated fallback illustrations:",
+        "These images were created locally by app/scene_images.py "
+        "using Pillow drawing operations.",
+        "They are original programmatically generated illustrations, "
+        "not external photographs.",
+        "",
+    ])
+
+    with open(
+        OUTPUT_DIR / "attribution.txt",
+        "w",
+        encoding="utf-8"
+    ) as file:
+        file.write("\n".join(lines))
 
 
-# =========================================================
+# ============================================================
 # MAIN
-# =========================================================
+# ============================================================
 
 def main():
+    global COMMONS_DISABLED
 
-    OUTPUT_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     scenes = load_story()
 
-    print("=" * 65)
-    print("TAMIL SCENE IMAGE DOWNLOADER - VERSION 2")
-    print("=" * 65)
-
-    print("Total scenes:", len(scenes))
+    log("=" * 65)
+    log("TAMIL SCENE IMAGE DOWNLOADER - VERSION 3")
+    log("=" * 65)
+    log(f"Total scenes: {len(scenes)}")
+    log("Wikimedia 429 protection: ENABLED")
+    log("Local Pillow fallback images: ENABLED")
+    log("")
 
     manifest = []
     missing_scenes = []
-    fallback_scenes = []
-    attribution_entries = []
 
-    used_titles = set()
+    commons_count = 0
+    fallback_count = 0
 
     for index, scene in enumerate(scenes, start=1):
-
-        scene_title = (
-            scene.get("scene_title")
-            or scene.get("title")
-            or f"Scene {index}"
+        scene_number = scene.get("scene_number", index)
+        scene_title = str(
+            scene.get("scene_title", f"Scene {scene_number}")
         )
+
+        filename = (
+            f"scene_{int(scene_number):02d}_"
+            f"{safe_filename(scene_title)}.jpg"
+        )
+
+        output_path = OUTPUT_DIR / filename
+
+        log("-" * 65)
+        log(f"Processing scene {index}/{len(scenes)}")
+        log(f"Scene title: {scene_title}")
 
         query = get_scene_search_query(scene)
 
-        destination = (
-            OUTPUT_DIR / f"scene_{index:02d}.jpg"
-        )
+        candidate = None
 
-        print()
-        print("=" * 65)
-        print(f"PROCESSING SCENE {index}/{len(scenes)}")
-        print("Title:", scene_title)
-        print("Query:", query)
-
-        selected = None
-        matched_query = None
-
-        if query:
-
-            selected, matched_query = find_and_download_image(
-                query,
-                destination,
-                used_titles,
+        if not COMMONS_DISABLED:
+            candidate = find_and_download_image(
+                scene,
+                output_path
             )
 
-        if selected:
+        if candidate:
+            commons_count += 1
 
-            used_titles.add(selected["title"])
+            log(
+                "WIKIMEDIA IMAGE DOWNLOADED: "
+                + candidate.get("title", "Unknown")
+            )
 
-            entry = {
-
-                "scene_number": index,
+            manifest.append({
+                "scene_number": scene_number,
                 "scene_title": scene_title,
                 "search_query": query,
-                "matched_search_query": matched_query,
-                "image_file": str(destination),
-                "source_type": "Wikimedia Commons",
-                "source_title": selected["title"],
-                "source_url": selected["original_url"],
-                "license": get_metadata_value(
-                    selected["metadata"],
-                    "LicenseShortName",
+                "matched_search_query": candidate.get(
+                    "matched_search_query", ""
                 ),
-                "width": OUTPUT_WIDTH,
-                "height": OUTPUT_HEIGHT,
-
-            }
-
-            attribution_entries.append(
-                f"SCENE {index}\n{attribution_text(selected)}"
-            )
-
-            print("WIKIMEDIA IMAGE SUCCESS:", destination)
+                "image_file": filename,
+                "image_source": "wikimedia_commons",
+                "source_title": candidate.get("title", ""),
+                "source_url": candidate.get("page_url", ""),
+                "license": candidate.get("license", ""),
+                "width": IMAGE_WIDTH,
+                "height": IMAGE_HEIGHT,
+            })
 
         else:
-
-            print(
-                "No suitable licensed image found. "
-                "Creating original fallback illustration."
+            log(
+                "No suitable Wikimedia image. "
+                "Generating original local fallback."
             )
 
             try:
-
-                created = create_fallback_illustration(
+                generated = generate_fallback_image(
                     scene,
-                    index,
-                    destination,
+                    output_path,
+                    int(scene_number)
                 )
+            except Exception as exc:
+                generated = False
+                log(f"Fallback generation error: {exc}")
 
-            except Exception as error:
+            if generated:
+                fallback_count += 1
 
-                print("Fallback generation failed:", error)
-                created = False
-
-            if not created:
-
-                missing_scenes.append({
-
-                    "scene_number": index,
+                manifest.append({
+                    "scene_number": scene_number,
                     "scene_title": scene_title,
                     "search_query": query,
-                    "reason": "Wikimedia and fallback generation failed",
-
+                    "matched_search_query": "",
+                    "image_file": filename,
+                    "image_source": "generated_fallback",
+                    "source_title": "Original Pillow illustration",
+                    "source_url": "",
+                    "license": (
+                        "Original illustration generated locally "
+                        "by this script; no external asset."
+                    ),
+                    "width": IMAGE_WIDTH,
+                    "height": IMAGE_HEIGHT,
+                    "fallback_reason": (
+                        "No suitable licensed Commons image found "
+                        "or Wikimedia unavailable."
+                    ),
                 })
 
-                continue
+                log("FALLBACK IMAGE GENERATED.")
 
-            fallback_scenes.append({
+            else:
+                log("ERROR: Could not create fallback image.")
 
-                "scene_number": index,
-                "scene_title": scene_title,
-                "image_file": str(destination),
-                "source_type": "Original Pillow illustration",
+                missing_scenes.append({
+                    "scene_number": scene_number,
+                    "scene_title": scene_title,
+                    "search_query": query,
+                    "reason": "Commons unavailable and fallback failed.",
+                })
 
-            })
+    # --------------------------------------------------------
+    # Save manifest and reports
+    # --------------------------------------------------------
 
-            entry = {
-
-                "scene_number": index,
-                "scene_title": scene_title,
-                "search_query": query,
-                "matched_search_query": None,
-                "image_file": str(destination),
-                "source_type": "Original Pillow illustration",
-                "source_title": "Original locally generated artwork",
-                "source_url": None,
-                "license": "Original project artwork",
-                "width": OUTPUT_WIDTH,
-                "height": OUTPUT_HEIGHT,
-
-            }
-
-            attribution_entries.append(
-                f"SCENE {index}\n"
-                "Source: Original locally generated Pillow illustration\n"
-                "External image attribution: Not applicable\n"
-            )
-
-        manifest.append(entry)
-
-    # =====================================================
-    # SAVE MANIFEST
-    # =====================================================
+    manifest_path = OUTPUT_DIR / "manifest.json"
 
     with open(
-        MANIFEST_FILE,
+        manifest_path,
         "w",
-        encoding="utf-8",
+        encoding="utf-8"
     ) as file:
-
         json.dump(
             manifest,
             file,
             ensure_ascii=False,
-            indent=2,
+            indent=2
         )
 
-    # =====================================================
-    # SAVE MISSING REPORT
-    # =====================================================
+    missing_path = OUTPUT_DIR / "missing_scenes.json"
 
     with open(
-        MISSING_FILE,
+        missing_path,
         "w",
-        encoding="utf-8",
+        encoding="utf-8"
     ) as file:
-
         json.dump(
             missing_scenes,
             file,
             ensure_ascii=False,
-            indent=2,
+            indent=2
         )
 
-    # =====================================================
-    # SAVE ATTRIBUTION
-    # =====================================================
+    write_attribution(manifest)
 
-    with open(
-        ATTRIBUTION_FILE,
-        "w",
-        encoding="utf-8",
-    ) as file:
+    # --------------------------------------------------------
+    # Final verification
+    # --------------------------------------------------------
 
-        file.write(
-            "\n\n".join(attribution_entries)
-        )
+    total_images = len(manifest)
 
-    # =====================================================
-    # SUMMARY
-    # =====================================================
-
-    print()
-    print("=" * 65)
-    print("FINAL IMAGE SUMMARY")
-    print("=" * 65)
-
-    print("Total story scenes:", len(scenes))
-    print("Manifest entries:", len(manifest))
-
-    print(
-        "Wikimedia images:",
-        sum(
-            1 for item in manifest
-            if item["source_type"] == "Wikimedia Commons"
-        ),
-    )
-
-    print("Original fallback illustrations:", len(fallback_scenes))
-    print("Scenes without images:", len(missing_scenes))
-
-    print("Manifest:", MANIFEST_FILE)
-    print("Missing report:", MISSING_FILE)
-    print("Attribution:", ATTRIBUTION_FILE)
-
-    if fallback_scenes:
-
-        print()
-        print("FALLBACK ILLUSTRATIONS:")
-
-        for item in fallback_scenes:
-            print(
-                f"Scene {item['scene_number']}: "
-                f"{item['scene_title']}"
-            )
+    log("")
+    log("=" * 65)
+    log("IMAGE DOWNLOAD SUMMARY")
+    log("=" * 65)
+    log(f"Total story scenes: {len(scenes)}")
+    log(f"Wikimedia images: {commons_count}")
+    log(f"Generated fallback images: {fallback_count}")
+    log(f"Total usable images: {total_images}")
+    log(f"Missing images: {len(missing_scenes)}")
+    log(f"Wikimedia disabled by rate limit: {COMMONS_DISABLED}")
+    log("")
+    log(f"Manifest: {manifest_path}")
+    log(f"Attribution: {OUTPUT_DIR / 'attribution.txt'}")
+    log(f"Missing report: {missing_path}")
 
     if missing_scenes:
-
-        print()
-        print("SCENES STILL MISSING:")
-
-        for item in missing_scenes:
-            print(
-                f"Scene {item['scene_number']}: "
-                f"{item['scene_title']}"
-            )
-
-    print("=" * 65)
-
-    # Do not report success unless every scene has an image.
-    if len(manifest) != len(scenes):
+        log("")
+        log("WARNING: Some scenes do not have images.")
         raise RuntimeError(
-            f"Only {len(manifest)}/{len(scenes)} scenes have images."
+            f"{len(missing_scenes)} scene images could not be generated."
         )
 
-    print("SUCCESS: All scenes have image files.")
+    if total_images != len(scenes):
+        raise RuntimeError(
+            f"Expected {len(scenes)} images, got {total_images}."
+        )
+
+    log("")
+    log("SUCCESS: Every scene has an image.")
+    log("=" * 65)
 
 
 if __name__ == "__main__":
