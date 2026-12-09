@@ -1,1125 +1,754 @@
 
 import json
-import random
+import os
 import re
 import time
-from io import BytesIO
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import urlparse
 
 import requests
-from PIL import Image, ImageOps
+from PIL import Image, UnidentifiedImageError
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
+# ---------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------
 
-ROOT = Path(__file__).resolve().parent.parent
+API_URL = "https://commons.wikimedia.org/w/api.php"
 
-STORY_FILE = ROOT / "output" / "story" / "story.json"
-OUTPUT_DIR = ROOT / "output" / "scene_images"
-
+OUTPUT_DIR = Path("output/scene_images")
 MANIFEST_FILE = OUTPUT_DIR / "manifest.json"
+MISSING_FILE = OUTPUT_DIR / "missing_scenes.json"
 ATTRIBUTION_FILE = OUTPUT_DIR / "attribution.txt"
 
-COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-
-USER_AGENT = (
-    "TamilTrendYouTubeAutomation/1.0 "
-    "(automated image downloader)"
-)
+STORY_FILE = Path("output/story/story.json")
 
 MIN_WIDTH = 1280
 MIN_HEIGHT = 720
+MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024
 
-MAX_RETRIES = 7
-REQUEST_TIMEOUT = 60
+SEARCH_LIMIT = 15
+MAX_RETRIES = 5
+REQUEST_TIMEOUT = 35
 
-MAX_SEARCH_RESULTS = 30
-THUMBNAIL_WIDTH = 2000
-
-SEARCH_DELAY = 5
-DOWNLOAD_DELAY = 5
-SCENE_DELAY = 3
-
-
-# ============================================================
-# WORD FILTERS
-# ============================================================
-
-STOPWORDS = {
-    "the", "and", "with", "from", "into", "onto",
-    "over", "under", "near", "behind", "before",
-    "after", "through", "where", "while", "when",
-    "there", "their", "they", "them", "this",
-    "that", "these", "those", "his", "her",
-    "its", "our", "your", "who", "which", "what",
-    "are", "was", "were", "been", "being",
-    "have", "has", "had", "will", "would",
-    "could", "should", "can", "may", "might",
-    "must", "shall", "does", "did", "for",
-    "but", "not", "all", "any", "one", "two",
-    "three", "four", "five", "six", "seven",
-    "eight", "nine", "ten", "very", "more",
-    "most", "some", "many", "each", "every",
-    "other", "another", "inside", "outside",
-    "standing", "walking", "sitting", "appears",
-    "appearing", "emerges", "shows", "showing",
-    "reveals", "revealing", "surrounded",
-    "illuminated", "their", "them", "they",
-    "scene", "visual", "image", "picture",
-    "artwork", "digital", "quality", "resolution",
-    "style", "composition", "atmosphere", "mood",
+HEADERS = {
+    "User-Agent": (
+        "TamilTrendYouTube/1.0 "
+        "(educational and creative media project; "
+        "contact: project-maintainer)"
+    )
 }
 
-# Remove artistic, camera and lighting descriptions.
-STYLE_WORDS = {
-    "ultra", "hyper", "render", "realistic",
-    "photorealistic", "cinematic", "detailed",
-    "quality", "resolution", "lighting",
-    "dramatic", "beautiful", "epic", "fantasy",
-    "style", "visual", "artwork", "image",
-    "picture", "illustration", "digital",
-    "composition", "atmosphere", "mood",
-    "weathered", "foreground", "background",
-    "camera", "dimly", "lit", "vintage",
-    "antique", "ornate", "mysterious",
-    "magical", "dark", "glowing", "ancient",
-    "bright", "soft", "warm", "cold",
-    "shadowy", "moody", "highly", "intricate",
-    "beautifully", "dramatically", "detailed",
-    "wide", "close", "shot", "angle",
-    "upward", "downward", "tilted",
-}
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
 
-GENERIC_TERMS = {
-    "interior", "exterior", "wooden", "building",
-    "structure", "view", "landscape", "nature",
-    "beautiful", "ancient", "historic", "historical",
-    "old", "new", "dark", "light", "large", "small",
-    "road", "mountain", "forest", "village", "house",
-    "temple", "stone", "wall", "door", "sky", "water",
-    "river", "tree", "trees", "cloud", "clouds",
-    "tamil", "nadu", "india", "indian",
+
+# These are words describing camera, mood, lighting, or action.
+# They should not be used as image-search subjects.
+STOPWORDS = set("""
+a an the and or but of to in on at by for from with without
+is are was were be been being this that these those it its
+as into over under through across during while when where
+who which what their his her they them he she we you i
+scene shot camera view angle lens frame focus perspective
+wide close medium macro extreme overhead eye level low high
+front rear side background foreground composition
+cinematic realistic photorealistic ultra hyper detailed
+beautiful dramatic emotional mysterious magical fantasy
+atmospheric atmosphere lighting light dark glowing bright
+shadow shadows silhouette action dynamic movement moving
+looking holding held flying running walking standing sitting
+appears appearing shows showing filled full empty
+ancient old new golden silver amber indigo
+delicate intricate ornate vibrant soft warm cold
+""".split())
+
+
+# Do not use ambiguous single words as substitute search terms.
+# Add new phrases only when they describe a real visual subject.
+SUBJECT_ALIASES = {
+    "research laboratory": "research laboratory interior",
+    "laboratory": "laboratory interior",
+    "kolli hills": "Kolli Hills landscape",
+    "evergreen jungle": "evergreen forest",
+    "misty jungle": "misty forest",
+    "ceramic mug": "ceramic mug",
+    "carved wooden puzzle": "carved wooden puzzle",
+    "temple": "Indian temple architecture",
+    "ancient temple": "ancient Indian temple",
+    "waterfall": "waterfall landscape",
+    "mountain": "mountain landscape",
+    "forest": "forest landscape",
+    "village": "traditional village",
+    "castle": "medieval castle",
+    "cave": "rock cave",
+    "coastline": "rocky coastline",
+    "coast": "coastline landscape",
+    "roof": "traditional tiled roof",
+    "terracotta": "terracotta tiles",
+    "tea": "tea cup",
+    "mug": "ceramic mug",
+    "bridge": "stone bridge",
+    "palace": "Indian palace architecture",
+    "library": "historic library interior",
 }
 
 
-# ============================================================
-# SUBJECT ALTERNATIVES
-# ============================================================
-
-SUBJECT_ALTERNATIVES = {
-    "workshop": [
-        "blacksmith workshop",
-        "carpenter workshop",
-        "workshop tools",
-        "artisan workshop",
-        "traditional workshop",
-    ],
-    "mansion": [
-        "historic mansion",
-        "old manor house",
-        "colonial mansion",
-        "historic estate",
-    ],
-    "coastline": [
-        "coastal beach",
-        "seashore",
-        "rocky coast",
-        "coastal landscape",
-    ],
-    "coast": [
-        "coastline",
-        "beach",
-        "seashore",
-        "coastal landscape",
-    ],
-    "temple": [
-        "Indian temple",
-        "historic temple",
-        "temple architecture",
-        "Hindu temple",
-    ],
-    "forest": [
-        "tropical forest",
-        "dense jungle",
-        "woodland",
-        "rainforest",
-    ],
-    "village": [
-        "rural village",
-        "traditional village",
-        "Indian village",
-        "village houses",
-    ],
-    "castle": [
-        "medieval castle",
-        "historic fortress",
-        "stone fortress",
-    ],
-    "cave": [
-        "limestone cave",
-        "underground cavern",
-        "cave interior",
-    ],
-    "waterfall": [
-        "tropical waterfall",
-        "mountain waterfall",
-        "waterfalls",
-    ],
-    "mountain": [
-        "mountain landscape",
-        "mountain road",
-        "mountain scenery",
-    ],
-    "road": [
-        "mountain road",
-        "winding road",
-        "country road",
-    ],
-    "palace": [
-        "historic palace",
-        "royal palace",
-        "Indian palace",
-    ],
-    "library": [
-        "historic library",
-        "old library interior",
-        "library bookshelves",
-    ],
-    "door": [
-        "antique wooden door",
-        "historic doorway",
-        "wooden entrance door",
-    ],
-    "ship": [
-        "historic sailing ship",
-        "wooden ship",
-        "old ship",
-    ],
-    "boat": [
-        "fishing boat",
-        "wooden boat",
-        "traditional boat",
-    ],
-    "garden": [
-        "historic garden",
-        "botanical garden",
-        "traditional garden",
-    ],
-    "bridge": [
-        "historic bridge",
-        "stone bridge",
-        "wooden bridge",
-    ],
-    "cemetery": [
-        "historic cemetery",
-        "old graveyard",
-        "cemetery monuments",
-    ],
-    "market": [
-        "traditional market",
-        "street market",
-        "Indian market",
-    ],
-    "water": [
-        "river landscape",
-        "lake landscape",
-        "water scenery",
-    ],
-    "temple": [
-        "Indian temple",
-        "historic temple",
-        "temple architecture",
-    ],
-}
-
-
-# ============================================================
-# TEXT HELPERS
-# ============================================================
+# ---------------------------------------------------------
+# Text helpers
+# ---------------------------------------------------------
 
 def clean_text(value):
-
     if not value:
         return ""
 
-    value = unquote(str(value))
+    value = str(value)
     value = re.sub(r"<[^>]+>", " ", value)
-    value = value.replace("_", " ")
-
-    value = re.sub(
-        r"[^a-zA-Z0-9\s-]",
-        " ",
-        value
-    )
-
+    value = re.sub(r"[^a-zA-Z0-9\s-]", " ", value)
     value = re.sub(r"\s+", " ", value)
 
-    return value.strip().lower()
+    return value.strip()
 
 
-def keywords(value):
+def normalise(value):
+    return clean_text(value).lower()
 
-    value = clean_text(value)
 
-    words = re.findall(
-        r"[a-z]{3,}",
-        value
-    )
+def extract_subject_terms(value):
+    """
+    Extract likely subject words.
+    Camera, action, mood and lighting words are removed.
+    """
+
+    words = normalise(value).split()
 
     result = []
 
     for word in words:
+        if len(word) < 3:
+            continue
 
-        if (
-            word not in STOPWORDS
-            and word not in STYLE_WORDS
-            and word not in result
-        ):
+        if word in STOPWORDS:
+            continue
+
+        if word not in result:
             result.append(word)
 
-    return result
+    return result[:4]
 
 
-# ============================================================
-# LOAD STORY
-# ============================================================
+def get_scene_search_query(scene):
+    """
+    Prefer a dedicated search query generated for the scene.
+    Otherwise use a conservative extraction from its visual prompt.
+    """
+
+    dedicated = (
+        scene.get("image_search_query")
+        or scene.get("visual_subject")
+        or scene.get("search_keywords")
+    )
+
+    if isinstance(dedicated, list):
+        dedicated = " ".join(str(x) for x in dedicated)
+
+    if dedicated:
+        dedicated = clean_text(dedicated)
+
+        # Keep only a short, subject-focused query.
+        terms = extract_subject_terms(dedicated)
+
+        if 1 <= len(terms) <= 4:
+            return " ".join(terms)
+
+    prompt = (
+        scene.get("visual_prompt_english")
+        or scene.get("visual_prompt")
+        or ""
+    )
+
+    terms = extract_subject_terms(prompt)
+
+    if len(terms) < 2:
+        return ""
+
+    return " ".join(terms[:3])
+
+
+def build_search_queries(query):
+    """
+    Only create searches from actual subject terms.
+    Never search using the last word of a prompt.
+    """
+
+    terms = extract_subject_terms(query)
+
+    if not terms:
+        return []
+
+    queries = []
+
+    # Try the complete subject phrase first.
+    queries.append(" ".join(terms))
+
+    # Try a known subject alias if available.
+    normalised_query = " ".join(terms)
+
+    for key, alias in SUBJECT_ALIASES.items():
+        key_terms = extract_subject_terms(key)
+
+        if key_terms and all(
+            term in normalised_query.split()
+            for term in key_terms
+        ):
+            alias_terms = extract_subject_terms(alias)
+
+            if len(alias_terms) >= 2:
+                alias_query = " ".join(alias_terms[:3])
+
+                if alias_query not in queries:
+                    queries.append(alias_query)
+
+            break
+
+    return queries[:2]
+
+
+# ---------------------------------------------------------
+# Story loading
+# ---------------------------------------------------------
 
 def load_story():
-
     if not STORY_FILE.exists():
         raise FileNotFoundError(
             f"Story file not found: {STORY_FILE}"
         )
 
-    with open(
-        STORY_FILE,
-        "r",
-        encoding="utf-8"
-    ) as file:
-
+    with open(STORY_FILE, "r", encoding="utf-8") as file:
         story = json.load(file)
 
-    scenes = story.get("scenes", [])
+    scenes = story.get("scenes")
 
-    if not scenes:
+    if not isinstance(scenes, list) or not scenes:
         raise ValueError(
-            "No scenes found in story.json"
+            "story.json must contain a non-empty 'scenes' array."
         )
 
     return scenes
 
 
-# ============================================================
-# GENERATE SEARCH QUERY
-# ============================================================
+# ---------------------------------------------------------
+# HTTP handling
+# ---------------------------------------------------------
 
-def get_scene_query(scene):
-
-    title = scene.get("title", "")
-    prompt = scene.get(
-        "visual_prompt_english",
-        ""
-    )
-
-    title_words = keywords(title)
-    prompt_words = keywords(prompt)
-
-    combined = []
-
-    # Prefer meaningful words in the scene title.
-    for word in title_words:
-
-        if word not in combined:
-            combined.append(word)
-
-    # Add visual prompt keywords.
-    for word in prompt_words:
-
-        if word not in combined:
-            combined.append(word)
-
-    if not combined:
-
-        raise ValueError(
-            f"No useful search keywords for scene: {title}"
-        )
-
-    # Keep a short searchable phrase.
-    return " ".join(combined[:6])
-
-
-# ============================================================
-# BUILD SEARCH QUERIES
-# ============================================================
-
-def build_search_queries(query):
-
-    words = query.split()
-
-    queries = []
-
-    if not words:
-        return queries
-
-    # 1. Full query.
-    queries.append(
-        "filetype:bitmap " + query
-    )
-
-    # 2. Subject-focused query.
-    subject_words = [
-        word for word in words
-        if word not in GENERIC_TERMS
-    ]
-
-    for word in subject_words:
-
-        alternatives = SUBJECT_ALTERNATIVES.get(
-            word,
-            []
-        )
-
-        for alternative in alternatives[:3]:
-
-            queries.append(
-                "filetype:bitmap " + alternative
+def request_with_retry(url, params=None, stream=False):
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = SESSION.get(
+                url,
+                params=params,
+                timeout=REQUEST_TIMEOUT,
+                stream=stream
             )
 
-        # Search only one main subject's alternatives.
-        if alternatives:
-            break
+            if response.status_code == 429:
+                retry_after = response.headers.get("Retry-After")
 
-    # 3. Search using the final subject word.
-    if words:
+                try:
+                    wait_seconds = int(retry_after)
+                except (TypeError, ValueError):
+                    wait_seconds = 10 * attempt
 
-        queries.append(
-            "filetype:bitmap " + words[-1]
-        )
-
-    # Remove duplicate queries.
-    return list(dict.fromkeys(queries))[:5]
-
-
-# ============================================================
-# LICENSE VALIDATION
-# ============================================================
-
-def license_is_allowed(license_name):
-
-    if not license_name:
-        return False
-
-    value = clean_text(license_name)
-
-    # Reject non-commercial and no-derivatives licenses.
-    restricted = [
-        "noncommercial",
-        "non commercial",
-        "no derivatives",
-        "no-derivatives",
-        "cc by nc",
-        "cc-by-nc",
-        "cc by nd",
-        "cc-by-nd",
-    ]
-
-    if any(term in value for term in restricted):
-        return False
-
-    if "cc0" in value:
-        return True
-
-    if "public domain" in value:
-        return True
-
-    if re.search(
-        r"\bcc[- ]by(?:[- ]sa)?\b",
-        value
-    ):
-        return True
-
-    return False
-
-
-# ============================================================
-# HTTP REQUEST WITH RETRIES
-# ============================================================
-
-def request_with_retry(params=None, url=None):
-
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": (
-            "image/avif,image/webp,image/apng,"
-            "image/jpeg,image/png,*/*"
-        ),
-    }
-
-    for attempt in range(1, MAX_RETRIES + 1):
-
-        try:
-
-            if url:
-
-                response = requests.get(
-                    url,
-                    headers=headers,
-                    timeout=REQUEST_TIMEOUT
-                )
-
-            else:
-
-                response = requests.get(
-                    COMMONS_API,
-                    params=params,
-                    headers=headers,
-                    timeout=REQUEST_TIMEOUT
-                )
-
-            if response.status_code in (
-                429, 502, 503, 504
-            ):
-
-                retry_after = response.headers.get(
-                    "Retry-After"
-                )
-
-                if retry_after:
-
-                    try:
-                        wait = float(retry_after)
-
-                    except ValueError:
-
-                        wait = min(
-                            300,
-                            30 * (2 ** (attempt - 1))
-                        )
-
-                else:
-
-                    wait = min(
-                        300,
-                        30 * (2 ** (attempt - 1))
-                    )
-
-                wait += random.uniform(2, 8)
+                wait_seconds = min(90, max(5, wait_seconds))
 
                 print(
-                    f"HTTP {response.status_code}. "
-                    f"Retry {attempt}/{MAX_RETRIES}. "
-                    f"Waiting {wait:.1f} seconds."
+                    f"HTTP 429 rate limit. "
+                    f"Waiting {wait_seconds} seconds "
+                    f"(attempt {attempt}/{MAX_RETRIES})."
                 )
 
-                time.sleep(wait)
+                response.close()
+                time.sleep(wait_seconds)
+                continue
+
+            if response.status_code in (502, 503, 504):
+                wait_seconds = min(60, 5 * attempt)
+
+                print(
+                    f"Temporary server error "
+                    f"{response.status_code}. "
+                    f"Retrying in {wait_seconds}s."
+                )
+
+                response.close()
+                time.sleep(wait_seconds)
                 continue
 
             response.raise_for_status()
-
             return response
 
         except requests.RequestException as error:
+            print(
+                f"Request error on attempt "
+                f"{attempt}/{MAX_RETRIES}: {error}"
+            )
 
             if attempt == MAX_RETRIES:
-                raise
+                break
 
-            wait = min(
-                180,
-                20 * (2 ** (attempt - 1))
-            )
+            time.sleep(min(60, 5 * attempt))
 
-            print(
-                f"Request error: {error}. "
-                f"Retrying after {wait} seconds."
-            )
+    return None
 
-            time.sleep(wait)
 
-    raise RuntimeError(
-        "Wikimedia request failed after all retries."
+# ---------------------------------------------------------
+# Licence verification
+# ---------------------------------------------------------
+
+def get_metadata_value(metadata, key):
+    item = metadata.get(key, {})
+
+    if isinstance(item, dict):
+        return clean_text(item.get("value", ""))
+
+    return clean_text(item)
+
+
+def license_is_allowed(metadata):
+    licence = get_metadata_value(
+        metadata, "LicenseShortName"
+    ).lower()
+
+    usage = get_metadata_value(
+        metadata, "UsageTerms"
+    ).lower()
+
+    combined = f"{licence} {usage}"
+
+    # Explicitly reject non-commercial and no-derivatives licences.
+    if "noncommercial" in combined or "non-commercial" in combined:
+        return False
+
+    if "no derivatives" in combined or "no-derivatives" in combined:
+        return False
+
+    allowed_terms = (
+        "cc0",
+        "cc by",
+        "cc-by",
+        "cc by-sa",
+        "cc-by-sa",
+        "public domain",
+        "public domain mark",
+        "pdm",
     )
 
+    return any(term in combined for term in allowed_terms)
 
-# ============================================================
-# SEARCH WIKIMEDIA COMMONS
-# ============================================================
+
+# ---------------------------------------------------------
+# Wikimedia search
+# ---------------------------------------------------------
 
 def search_commons(query):
+    params = {
+        "action": "query",
+        "format": "json",
+        "generator": "search",
+        "gsrsearch": f"filetype:bitmap {query}",
+        "gsrnamespace": 6,
+        "gsrlimit": SEARCH_LIMIT,
+        "prop": "imageinfo",
+        "iiprop": "url|extmetadata",
+        "iiurlwidth": 1920,
+    }
+
+    response = request_with_retry(API_URL, params=params)
+
+    if response is None:
+        print(f"Search failed: {query}")
+        return []
+
+    try:
+        data = response.json()
+    except ValueError:
+        print("Wikimedia returned invalid JSON.")
+        return []
+
+    pages = data.get("query", {}).get("pages", {})
 
     candidates = []
 
-    queries = build_search_queries(query)
+    for page in pages.values():
+        title = clean_text(page.get("title", ""))
 
-    print(
-        f"Search alternatives: {len(queries)}"
+        image_info = page.get("imageinfo", [])
+
+        if not image_info:
+            continue
+
+        info = image_info[0]
+        metadata = info.get("extmetadata", {})
+
+        if not license_is_allowed(metadata):
+            continue
+
+        image_url = info.get("thumburl") or info.get("url")
+
+        if not image_url:
+            continue
+
+        if not image_url.startswith("https://"):
+            continue
+
+        candidates.append({
+            "title": title,
+            "url": image_url,
+            "original_url": info.get("descriptionurl", ""),
+            "metadata": metadata,
+            "width": info.get("thumbwidth", info.get("width", 0)),
+            "height": info.get("thumbheight", info.get("height", 0)),
+        })
+
+    return candidates
+
+
+# ---------------------------------------------------------
+# Relevance checking
+# ---------------------------------------------------------
+
+def candidate_relevance(candidate, query):
+    """
+    Conservative matching:
+    - Every subject term must appear in title or description.
+    - At least one subject term must appear in the title.
+    - A single vague word is not sufficient.
+    """
+
+    terms = extract_subject_terms(query)
+
+    if not terms:
+        return 0
+
+    title = normalise(candidate.get("title", ""))
+    metadata = candidate.get("metadata", {})
+
+    description = normalise(
+        get_metadata_value(metadata, "ImageDescription")
     )
 
-    for search_query in queries:
+    combined = f"{title} {description}"
 
-        print(
-            f"Commons search: {search_query}"
-        )
+    if len(terms) >= 2:
+        if not all(term in combined for term in terms):
+            return 0
+    else:
+        # One-word searches must match the file title itself.
+        if terms[0] not in title.split():
+            return 0
 
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": search_query,
-            "gsrnamespace": 6,
-            "gsrlimit": MAX_SEARCH_RESULTS,
-            "prop": "imageinfo",
-            "iiprop": (
-                "url|size|mime|extmetadata"
-            ),
-            "iiurlwidth": THUMBNAIL_WIDTH,
-        }
-
-        response = request_with_retry(
-            params=params
-        )
-
-        data = response.json()
-
-        if "error" in data:
-
-            raise RuntimeError(
-                "Wikimedia API error: "
-                + str(data["error"])
-            )
-
-        pages = (
-            data.get("query", {})
-            .get("pages", {})
-        )
-
-        for page in pages.values():
-
-            image_info = page.get(
-                "imageinfo",
-                []
-            )
-
-            if not image_info:
-                continue
-
-            info = image_info[0]
-
-            metadata = info.get(
-                "extmetadata",
-                {}
-            )
-
-            license_name = metadata.get(
-                "LicenseShortName",
-                {}
-            ).get("value", "")
-
-            if not license_is_allowed(
-                license_name
-            ):
-                continue
-
-            mime = info.get("mime", "")
-
-            if mime not in (
-                "image/jpeg",
-                "image/png",
-                "image/webp"
-            ):
-                continue
-
-            original_url = info.get("url", "")
-            thumbnail_url = info.get("thumburl", "")
-
-            if not original_url and not thumbnail_url:
-                continue
-
-            candidates.append({
-                "title": page.get("title", ""),
-                "description": metadata.get(
-                    "ImageDescription", {}
-                ).get("value", ""),
-                "author": metadata.get(
-                    "Artist", {}
-                ).get("value", "Unknown"),
-                "license": license_name,
-                "license_url": metadata.get(
-                    "LicenseUrl", {}
-                ).get("value", ""),
-                "source_url": info.get(
-                    "descriptionurl", ""
-                ),
-                "download_url": original_url,
-                "thumbnail_url": thumbnail_url,
-                "mime": mime,
-                "width": info.get("width", 0),
-                "height": info.get("height", 0),
-            })
-
-        print(
-            f"Candidates collected so far: {len(candidates)}"
-        )
-
-        time.sleep(SEARCH_DELAY)
-
-    unique = {}
-
-    for candidate in candidates:
-        unique[candidate["title"]] = candidate
-
-    return list(unique.values())
-
-
-# ============================================================
-# RELEVANCE SCORING
-# ============================================================
-
-def expand_keywords(words):
-
-    expanded = set(words)
-
-    for word in words:
-
-        alternatives = SUBJECT_ALTERNATIVES.get(
-            word,
-            []
-        )
-
-        for alternative in alternatives:
-            expanded.update(keywords(alternative))
-
-    return expanded
-
-
-def relevance_score(candidate, query):
-
-    query_words = set(keywords(query))
-
-    title_words = set(
-        keywords(candidate.get("title", ""))
+    title_matches = sum(
+        1 for term in terms if term in title
     )
 
-    description_words = set(
-        keywords(candidate.get("description", ""))
+    description_matches = sum(
+        1 for term in terms if term in description
     )
 
-    expanded = expand_keywords(query_words)
+    if title_matches == 0:
+        return 0
 
-    title_matches = expanded.intersection(
-        title_words
-    )
-
-    description_matches = expanded.intersection(
-        description_words
-    )
-
-    score = (
-        len(title_matches) * 4
-        + len(description_matches)
-    )
-
-    return (
-        score,
-        title_matches,
-        description_matches
-    )
+    return (title_matches * 5) + description_matches
 
 
-def select_candidate(candidates, query):
-
+def select_candidate(candidates, query, used_titles):
     ranked = []
 
-    query_words = set(keywords(query))
-
-    subject_words = (
-        query_words - GENERIC_TERMS
-    )
-
-    expanded_subjects = expand_keywords(
-        subject_words
-    )
-
-    print(
-        "Subject keywords: "
-        + ", ".join(sorted(subject_words))
-    )
-
     for candidate in candidates:
+        title = candidate["title"]
 
-        (
-            score,
-            title_matches,
-            description_matches
-        ) = relevance_score(
-            candidate,
-            query
-        )
+        if title in used_titles:
+            continue
 
-        all_matches = (
-            title_matches | description_matches
-        )
+        score = candidate_relevance(candidate, query)
 
-        subject_matches = (
-            expanded_subjects.intersection(
-                all_matches
-            )
-        )
-
-        title_subject_matches = (
-            expanded_subjects.intersection(
-                title_matches
-            )
-        )
-
-        print(
-            f"Candidate: {candidate['title']} | "
-            f"Score: {score} | "
-            f"Matches: {sorted(all_matches)}"
-        )
-
-        # Require a meaningful subject match.
-        # A generic word such as "wooden" is not enough.
-        valid = (
-            len(subject_matches) >= 1
-            and score >= 3
-        )
-
-        if valid:
-
-            candidate["relevance_score"] = score
-
-            candidate["title_subject_matches"] = len(
-                title_subject_matches
-            )
-
-            ranked.append(candidate)
+        if score > 0:
+            ranked.append((score, candidate))
 
     if not ranked:
         return None
 
     ranked.sort(
-        key=lambda item: (
-            item["title_subject_matches"],
-            item["relevance_score"],
-            item["width"] * item["height"]
-        ),
+        key=lambda item: item[0],
         reverse=True
     )
 
-    return ranked[0]
+    return ranked[0][1]
 
 
-# ============================================================
-# DOWNLOAD AND VERIFY IMAGE
-# ============================================================
+# ---------------------------------------------------------
+# Image download and validation
+# ---------------------------------------------------------
 
-def download_image(candidate, output_path):
+def download_image(candidate, destination):
+    response = request_with_retry(
+        candidate["url"],
+        stream=True
+    )
 
-    urls = []
-
-    if candidate.get("thumbnail_url"):
-        urls.append(candidate["thumbnail_url"])
-
-    if candidate.get("download_url"):
-        urls.append(candidate["download_url"])
-
-    urls = list(dict.fromkeys(urls))
-
-    if not urls:
-        print("No image URL available.")
+    if response is None:
         return False
 
-    for image_url in urls:
+    try:
+        content_type = response.headers.get(
+            "Content-Type", ""
+        ).lower()
 
-        print(
-            "Trying image URL: "
-            + image_url
-        )
+        if not content_type.startswith("image/"):
+            print(
+                f"Rejected non-image content: {content_type}"
+            )
+            return False
 
-        time.sleep(DOWNLOAD_DELAY)
+        content = bytearray()
+
+        for chunk in response.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+
+            content.extend(chunk)
+
+            if len(content) > MAX_DOWNLOAD_BYTES:
+                print("Image exceeds maximum download size.")
+                return False
+
+        if not content:
+            return False
+
+        temporary_file = destination.with_suffix(".download")
+
+        with open(temporary_file, "wb") as file:
+            file.write(content)
 
         try:
+            with Image.open(temporary_file) as image:
+                image.verify()
 
-            response = request_with_retry(
-                url=image_url
-            )
+            with Image.open(temporary_file) as image:
+                width, height = image.size
 
-            image_data = response.content
+                if width < MIN_WIDTH or height < MIN_HEIGHT:
+                    print(
+                        f"Rejected low-resolution image: "
+                        f"{width}x{height}"
+                    )
+                    temporary_file.unlink(missing_ok=True)
+                    return False
 
-            if not image_data:
-                print("Downloaded image is empty.")
-                continue
-
-            image = Image.open(
-                BytesIO(image_data)
-            )
-
-            image.verify()
-
-            image = Image.open(
-                BytesIO(image_data)
-            )
-
-            image = ImageOps.exif_transpose(
-                image
-            ).convert("RGB")
-
-            width, height = image.size
-
-            print(
-                f"Actual image dimensions: "
-                f"{width}x{height}"
-            )
-
-            if (
-                width < MIN_WIDTH
-                or height < MIN_HEIGHT
-            ):
-
-                print(
-                    "Image rejected: insufficient resolution."
+                image = image.convert("RGB")
+                image.save(
+                    destination,
+                    "JPEG",
+                    quality=92,
+                    optimize=True
                 )
 
-                continue
-
-            image.save(
-                output_path,
-                format="JPEG",
-                quality=92,
-                optimize=True
-            )
-
-            print(
-                f"Image saved: {output_path}"
-            )
-
+            temporary_file.unlink(missing_ok=True)
             return True
 
-        except Exception as error:
+        except (UnidentifiedImageError, OSError) as error:
+            print(f"Invalid image file: {error}")
+            temporary_file.unlink(missing_ok=True)
+            return False
 
-            print(
-                f"Download attempt failed: {error}"
-            )
-
-    return False
-
-
-# ============================================================
-# SAVE MANIFEST AND ATTRIBUTION
-# ============================================================
-
-def save_progress(manifest):
-
-    with open(
-        MANIFEST_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            manifest,
-            file,
-            indent=2,
-            ensure_ascii=False
-        )
-
-    with open(
-        ATTRIBUTION_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        file.write(
-            "IMAGE ATTRIBUTION AND LICENSE INFORMATION\n"
-        )
-
-        file.write("=" * 60 + "\n\n")
-
-        for item in manifest:
-
-            file.write(
-                f"Scene: {item['scene_number']}\n"
-            )
-
-            file.write(
-                f"Scene title: {item['scene_title']}\n"
-            )
-
-            file.write(
-                f"Image: {item['title']}\n"
-            )
-
-            file.write(
-                f"Author: {item['author']}\n"
-            )
-
-            file.write(
-                f"License: {item['license']}\n"
-            )
-
-            file.write(
-                f"License URL: {item['license_url']}\n"
-            )
-
-            file.write(
-                f"Source: {item['source_url']}\n"
-            )
-
-            file.write(
-                f"Search query: {item['search_query']}\n"
-            )
-
-            file.write(
-                f"Local file: {item['local_file']}\n"
-            )
-
-            file.write(
-                "\n" + "-" * 60 + "\n\n"
-            )
+    finally:
+        response.close()
 
 
-# ============================================================
-# MAIN
-# ============================================================
+# ---------------------------------------------------------
+# Attribution
+# ---------------------------------------------------------
+
+def attribution_text(candidate):
+    metadata = candidate.get("metadata", {})
+
+    artist = get_metadata_value(metadata, "Artist")
+    credit = get_metadata_value(metadata, "Credit")
+    licence = get_metadata_value(metadata, "LicenseShortName")
+    licence_url = get_metadata_value(metadata, "LicenseUrl")
+
+    return (
+        f"Title: {candidate.get('title', '')}\n"
+        f"Artist: {artist or 'Not supplied'}\n"
+        f"Credit: {credit or 'Not supplied'}\n"
+        f"Licence: {licence or 'Not supplied'}\n"
+        f"Licence URL: {licence_url or 'Not supplied'}\n"
+        f"Source: {candidate.get('original_url', '')}\n"
+    )
+
+
+# ---------------------------------------------------------
+# Main processing
+# ---------------------------------------------------------
 
 def main():
-
-    OUTPUT_DIR.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     scenes = load_story()
 
-    print(
-        f"Total scenes: {len(scenes)}"
-    )
+    print(f"Total scenes: {len(scenes)}")
 
-    manifest = []
+    successful_images = []
+    missing_scenes = []
+    attribution_entries = []
 
-    for index, scene in enumerate(
-        scenes,
-        start=1
-    ):
+    used_titles = set()
 
-        print("\n" + "=" * 65)
-
-        print(
-            f"Processing scene {index}/{len(scenes)}"
+    for index, scene in enumerate(scenes, start=1):
+        scene_title = (
+            scene.get("title")
+            or scene.get("scene_title")
+            or f"Scene {index}"
         )
 
-        title = scene.get(
-            "title",
-            f"Scene {index}"
-        )
+        query = get_scene_search_query(scene)
 
-        print(
-            f"Scene title: {title}"
-        )
+        print()
+        print(f"Processing scene {index}/{len(scenes)}")
+        print(f"Scene title: {scene_title}")
+        print(f"Search query: {query or '[no reliable query]'}")
 
-        output_path = OUTPUT_DIR / (
-            f"scene_{index:02d}.jpg"
-        )
+        if not query:
+            missing_scenes.append({
+                "scene_number": index,
+                "scene_title": scene_title,
+                "reason": "No reliable subject keywords found",
+            })
+            continue
 
-        query = get_scene_query(scene)
+        selected = None
 
-        print(
-            f"Search query: {query}"
-        )
+        for search_query in build_search_queries(query):
+            print(f"Searching Wikimedia: {search_query}")
 
-        candidates = search_commons(query)
+            candidates = search_commons(search_query)
 
-        print(
-            f"Unique licensed candidates: "
-            f"{len(candidates)}"
-        )
-
-        selected = select_candidate(
-            candidates,
-            query
-        )
-
-        if selected is None:
-
-            raise RuntimeError(
-                f"No sufficiently relevant licensed "
-                f"image found for scene {index}: {title}. "
-                f"Search query: {query}. "
-                "No unrelated image was accepted."
+            print(
+                f"Licence-approved candidates: "
+                f"{len(candidates)}"
             )
 
-        print(
-            "Selected image: "
-            + selected["title"]
-        )
-
-        print(
-            "Relevance score: "
-            + str(selected["relevance_score"])
-        )
-
-        downloaded = download_image(
-            selected,
-            output_path
-        )
-
-        if not downloaded:
-
-            raise RuntimeError(
-                f"Image download or validation failed "
-                f"for scene {index}: {title}."
+            candidate = select_candidate(
+                candidates,
+                search_query,
+                used_titles
             )
 
-        record = {
+            if candidate:
+                selected = candidate
+                break
+
+            # Allow the Commons API a short pause.
+            time.sleep(3)
+
+        if not selected:
+            print("No sufficiently relevant image. Skipping scene.")
+
+            missing_scenes.append({
+                "scene_number": index,
+                "scene_title": scene_title,
+                "search_query": query,
+                "reason": "No sufficiently relevant licensed image found",
+            })
+
+            continue
+
+        destination = OUTPUT_DIR / f"scene_{index:02d}.jpg"
+
+        print(f"Selected: {selected['title']}")
+
+        if not download_image(selected, destination):
+            print("Download or image validation failed.")
+
+            missing_scenes.append({
+                "scene_number": index,
+                "scene_title": scene_title,
+                "search_query": query,
+                "selected_title": selected["title"],
+                "reason": "Download or image validation failed",
+            })
+
+            continue
+
+        used_titles.add(selected["title"])
+
+        successful_images.append({
             "scene_number": index,
-            "scene_title": title,
+            "scene_title": scene_title,
             "search_query": query,
-            "title": selected["title"],
-            "author": selected["author"],
-            "license": selected["license"],
-            "license_url": selected["license_url"],
-            "description": selected["description"],
-            "source_url": selected["source_url"],
-            "download_url": selected["download_url"],
-            "thumbnail_url": selected["thumbnail_url"],
-            "mime": selected["mime"],
+            "image_file": str(destination),
+            "source_title": selected["title"],
+            "source_url": selected["original_url"],
+            "license": get_metadata_value(
+                selected["metadata"], "LicenseShortName"
+            ),
             "width": selected["width"],
             "height": selected["height"],
-            "relevance_score": selected["relevance_score"],
-            "local_file": str(
-                output_path.relative_to(ROOT)
-            )
-        }
+        })
 
-        manifest.append(record)
-
-        # Save progress after every successful scene.
-        save_progress(manifest)
-
-        print(
-            f"Scene {index} completed successfully."
+        attribution_entries.append(
+            f"SCENE {index}\n{attribution_text(selected)}"
         )
 
-        time.sleep(SCENE_DELAY)
+        print(f"Saved: {destination}")
 
-    print("\n" + "=" * 65)
+        # Be polite to Wikimedia Commons.
+        time.sleep(3)
 
-    print("ALL SCENE IMAGE DOWNLOADS COMPLETED")
+    with open(
+        MANIFEST_FILE, "w", encoding="utf-8"
+    ) as file:
+        json.dump(
+            successful_images,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
 
-    print(
-        f"Images downloaded: {len(manifest)}"
-    )
+    with open(
+        MISSING_FILE, "w", encoding="utf-8"
+    ) as file:
+        json.dump(
+            missing_scenes,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
 
-    print(
-        f"Manifest: {MANIFEST_FILE}"
-    )
+    with open(
+        ATTRIBUTION_FILE, "w", encoding="utf-8"
+    ) as file:
+        file.write(
+            "\n\n".join(attribution_entries)
+        )
 
-    print(
-        f"Attribution: {ATTRIBUTION_FILE}"
-    )
+    print()
+    print("=" * 55)
+    print("SCENE IMAGE SEARCH SUMMARY")
+    print("=" * 55)
+    print(f"Total scenes: {len(scenes)}")
+    print(f"Images downloaded: {len(successful_images)}")
+    print(f"Scenes skipped: {len(missing_scenes)}")
+    print(f"Manifest: {MANIFEST_FILE}")
+    print(f"Missing report: {MISSING_FILE}")
+    print(f"Attribution: {ATTRIBUTION_FILE}")
+
+    if missing_scenes:
+        print()
+        print("Some scenes need better search keywords.")
+        print("Check missing_scenes.json before continuing.")
+
+    print("=" * 55)
 
 
 if __name__ == "__main__":
