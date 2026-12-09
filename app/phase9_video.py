@@ -6,24 +6,29 @@ import subprocess
 from pathlib import Path
 
 import edge_tts
-from PIL import Image, ImageDraw
+from PIL import Image
 
 
-# --------------------------------------------------
-# Configuration
-# --------------------------------------------------
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 ROOT = Path(__file__).resolve().parents[1]
 
 STORY_FILE = ROOT / "output" / "story" / "story.json"
+
+SCENE_IMAGE_DIR = ROOT / "output" / "scene_images"
+IMAGE_MANIFEST = SCENE_IMAGE_DIR / "manifest.json"
+
 OUTPUT_DIR = ROOT / "output" / "phase9"
 
-IMAGE_DIR = OUTPUT_DIR / "images"
 AUDIO_DIR = OUTPUT_DIR / "audio"
 VIDEO_DIR = OUTPUT_DIR / "segments"
 
 FINAL_VIDEO = OUTPUT_DIR / "tamil_fantasy_movie.mp4"
 SUBTITLE_FILE = OUTPUT_DIR / "tamil_subtitles.srt"
+
+CONCAT_FILE = OUTPUT_DIR / "segments.txt"
 
 WIDTH = 1280
 HEIGHT = 720
@@ -31,17 +36,28 @@ FPS = 12
 
 VOICE = "ta-IN-PallaviNeural"
 
-for folder in [IMAGE_DIR, AUDIO_DIR, VIDEO_DIR]:
+VIDEO_PRESET = "ultrafast"
+VIDEO_CRF = "23"
+AUDIO_BITRATE = "128k"
+
+SCENE_FADE_SECONDS = 0.35
+SCENE_TAIL_SECONDS = 0.35
+
+EXPECTED_SCENES = 20
+
+for folder in [AUDIO_DIR, VIDEO_DIR]:
     folder.mkdir(parents=True, exist_ok=True)
 
 
-# --------------------------------------------------
-# Utility
-# --------------------------------------------------
+# ============================================================
+# COMMAND EXECUTION
+# ============================================================
 
 def run_command(command):
+    print("Running:", " ".join(map(str, command[:5])), "...", flush=True)
+
     subprocess.run(
-        command,
+        [str(x) for x in command],
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -84,176 +100,100 @@ def srt_timestamp(seconds):
     )
 
 
-# --------------------------------------------------
-# Original illustrated scene backgrounds
-# --------------------------------------------------
+# ============================================================
+# LOAD STORY
+# ============================================================
 
-def create_scene_image(scene, index):
-
-    prompt = scene.get("visual_prompt_english", "").lower()
-
-    image = Image.new(
-        "RGB",
-        (WIDTH, HEIGHT),
-        (12, 17, 35)
-    )
-
-    pixels = image.load()
-
-    # Atmospheric night-sky gradient.
-    for y in range(HEIGHT):
-        ratio = y / HEIGHT
-
-        red = int(13 + ratio * 24)
-        green = int(20 + ratio * 18)
-        blue = int(48 + ratio * 12)
-
-        for x in range(WIDTH):
-            pixels[x, y] = (red, green, blue)
-
-    draw = ImageDraw.Draw(image, "RGBA")
-
-    # Stars.
-    for i in range(90):
-        x = (i * 137 + index * 53) % WIDTH
-        y = (i * 71 + index * 29) % 390
-
-        radius = 1 if i % 4 else 2
-
-        draw.ellipse(
-            (x, y, x + radius * 2, y + radius * 2),
-            fill=(235, 232, 210, 180)
+def load_story():
+    if not STORY_FILE.exists():
+        raise FileNotFoundError(
+            f"Story file not found: {STORY_FILE}"
         )
 
-    # Moon.
-    draw.ellipse(
-        (960, 70, 1080, 190),
-        fill=(245, 226, 175, 220)
-    )
+    with open(STORY_FILE, "r", encoding="utf-8") as file:
+        story = json.load(file)
 
-    # Distant mountains.
-    draw.polygon(
-        [
-            (0, 470),
-            (220, 260),
-            (420, 470),
-            (650, 280),
-            (900, 480),
-            (1100, 300),
-            (1280, 460),
-            (1280, 720),
-            (0, 720)
-        ],
-        fill=(35, 43, 66, 255)
-    )
+    scenes = story.get("scenes", [])
 
-    # Ground.
-    draw.rectangle(
-        (0, 520, WIDTH, HEIGHT),
-        fill=(18, 35, 32, 255)
-    )
-
-    # Scene-specific visual elements.
-    if any(word in prompt for word in [
-        "temple", "mandir", "shrine"
-    ]):
-        # Temple tower silhouette.
-        draw.rectangle(
-            (500, 410, 780, 620),
-            fill=(23, 27, 35, 255)
+    if len(scenes) != EXPECTED_SCENES:
+        raise RuntimeError(
+            f"Expected {EXPECTED_SCENES} scenes, "
+            f"found {len(scenes)}."
         )
 
-        draw.polygon(
-            [
-                (470, 410),
-                (810, 410),
-                (760, 350),
-                (720, 300),
-                (680, 220),
-                (640, 300),
-                (600, 350),
-                (470, 410)
-            ],
-            fill=(23, 27, 35, 255)
+    return story, scenes
+
+
+# ============================================================
+# LOAD PHASE 11 IMAGE MANIFEST
+# ============================================================
+
+def load_image_manifest(scenes):
+    if not IMAGE_MANIFEST.exists():
+        raise FileNotFoundError(
+            f"Phase 11 manifest not found: {IMAGE_MANIFEST}"
         )
 
-        for y in range(440, 590, 45):
-            draw.rectangle(
-                (590, y, 690, y + 8),
-                fill=(220, 160, 70, 180)
+    with open(IMAGE_MANIFEST, "r", encoding="utf-8") as file:
+        manifest = json.load(file)
+
+    if not isinstance(manifest, list):
+        raise RuntimeError("Image manifest must be a JSON list.")
+
+    image_lookup = {}
+
+    for item in manifest:
+        scene_number = int(item.get("scene_number", 0))
+        image_file = item.get("image_file")
+
+        if not scene_number or not image_file:
+            continue
+
+        image_path = SCENE_IMAGE_DIR / image_file
+
+        if not image_path.exists():
+            raise FileNotFoundError(
+                f"Image missing for scene {scene_number}: "
+                f"{image_path}"
             )
 
-    elif any(word in prompt for word in [
-        "forest", "tree", "jungle", "village"
-    ]):
-        for x in range(80, 1200, 170):
-            draw.rectangle(
-                (x + 35, 390, x + 55, 600),
-                fill=(29, 28, 25, 255)
+        # Verify that the image can actually be opened.
+        try:
+            with Image.open(image_path) as image:
+                image.verify()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Invalid image for scene {scene_number}: {exc}"
             )
 
-            draw.ellipse(
-                (x - 30, 300, x + 120, 470),
-                fill=(16, 48, 39, 255)
+        image_lookup[scene_number] = {
+            "path": image_path,
+            "source": item.get("image_source", "unknown"),
+            "license": item.get("license", ""),
+        }
+
+    if len(image_lookup) != EXPECTED_SCENES:
+        raise RuntimeError(
+            f"Expected {EXPECTED_SCENES} images in manifest, "
+            f"found {len(image_lookup)}."
+        )
+
+    for index, scene in enumerate(scenes, start=1):
+        scene_number = int(scene.get("scene_number", index))
+
+        if scene_number not in image_lookup:
+            raise RuntimeError(
+                f"No image found for story scene {scene_number}."
             )
 
-    elif any(word in prompt for word in [
-        "cave", "door", "chamber", "palace", "castle"
-    ]):
-        # Mysterious stone doorway.
-        draw.rectangle(
-            (450, 340, 830, 650),
-            fill=(25, 24, 34, 255)
-        )
-
-        draw.arc(
-            (450, 250, 830, 480),
-            180,
-            360,
-            fill=(130, 110, 85, 255),
-            width=24
-        )
-
-        draw.rectangle(
-            (500, 370, 780, 650),
-            fill=(8, 12, 25, 255)
-        )
-
-        draw.ellipse(
-            (600, 430, 680, 510),
-            fill=(245, 160, 55, 100)
-        )
-
-    else:
-        # Generic mysterious cinematic light.
-        draw.ellipse(
-            (520, 300, 760, 540),
-            fill=(230, 155, 65, 45)
-        )
-
-    # Atmospheric foreground.
-    draw.rectangle(
-        (0, 650, WIDTH, HEIGHT),
-        fill=(10, 20, 22, 180)
-    )
-
-    output = IMAGE_DIR / f"scene_{index:02}.jpg"
-
-    image.save(
-        output,
-        quality=90,
-        optimize=True
-    )
-
-    return output
+    return image_lookup
 
 
-# --------------------------------------------------
-# Tamil narration generation
-# --------------------------------------------------
+# ============================================================
+# TAMIL NARRATION
+# ============================================================
 
 async def generate_narration(text, output_path):
-
     communicate = edge_tts.Communicate(
         text=text,
         voice=VOICE,
@@ -263,158 +203,167 @@ async def generate_narration(text, output_path):
 
     await communicate.save(str(output_path))
 
+    if not output_path.exists():
+        raise RuntimeError(
+            f"Narration file was not created: {output_path}"
+        )
 
-# --------------------------------------------------
-# Create an individual moving scene video
-# --------------------------------------------------
+    if output_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"Narration file is empty: {output_path}"
+        )
 
-def create_video_segment(image_path, audio_path, output_path, duration):
 
-    total_duration = duration + 0.5
+# ============================================================
+# CINEMATIC VIDEO SEGMENT
+# ============================================================
+
+def create_video_segment(
+    image_path,
+    audio_path,
+    output_path,
+    audio_duration,
+    scene_index
+):
+    total_duration = audio_duration + SCENE_TAIL_SECONDS
+
+    total_frames = max(
+        1,
+        math.ceil(total_duration * FPS)
+    )
+
+    fade_duration = min(
+        SCENE_FADE_SECONDS,
+        total_duration / 4
+    )
+
+    fade_out_start = max(
+        0,
+        total_duration - fade_duration
+    )
+
+    # Alternate horizontal pan direction between scenes.
+    if scene_index % 2 == 0:
+        x_expression = (
+            f"(iw-iw/zoom)*(1-on/{total_frames})"
+        )
+    else:
+        x_expression = (
+            f"(iw-iw/zoom)*(on/{total_frames})"
+        )
+
+    # Alternate vertical movement slightly.
+    if scene_index % 3 == 0:
+        y_expression = "(ih-ih/zoom)*(on/1000)"
+    else:
+        y_expression = "ih/2-(ih/zoom/2)"
+
+    video_filter = (
+        "scale=1440:810:force_original_aspect_ratio=increase,"
+        "crop=1440:810,"
+        "zoompan="
+        "z='min(zoom+0.00035,1.10)':"
+        f"x='{x_expression}':"
+        f"y='{y_expression}':"
+        f"d={total_frames}:"
+        f"s={WIDTH}x{HEIGHT}:"
+        f"fps={FPS},"
+        f"fade=t=in:st=0:d={fade_duration},"
+        f"fade=t=out:st={fade_out_start}:d={fade_duration},"
+        "format=yuv420p"
+    )
+
+    audio_filter = (
+        f"apad=pad_dur={SCENE_TAIL_SECONDS},"
+        f"atrim=duration={total_duration}"
+    )
 
     command = [
         "ffmpeg",
         "-y",
+
         "-loop", "1",
         "-framerate", str(FPS),
         "-i", str(image_path),
+
         "-i", str(audio_path),
 
-        "-vf",
-        (
-            "scale=1280:720:force_original_aspect_ratio=increase,"
-            "crop=1280:720,"
-            "zoompan="
-            "z='min(zoom+0.0005,1.08)':"
-            "x='iw/2-(iw/zoom/2)':"
-            "y='ih/2-(ih/zoom/2)':"
-            "d=1:s=1280x720:fps=12,"
-            "format=yuv420p"
-        ),
+        "-vf", video_filter,
+        "-af", audio_filter,
 
         "-t", str(total_duration),
+
         "-r", str(FPS),
+
         "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "24",
+        "-preset", VIDEO_PRESET,
+        "-crf", VIDEO_CRF,
+
         "-c:a", "aac",
-        "-b:a", "128k",
+        "-b:a", AUDIO_BITRATE,
+
+        "-pix_fmt", "yuv420p",
+
         "-shortest",
         "-movflags", "+faststart",
+
         str(output_path)
     ]
 
     run_command(command)
 
 
-# --------------------------------------------------
-# Main production
-# --------------------------------------------------
+# ============================================================
+# CONCATENATE ALL SCENES
+# ============================================================
 
-async def main():
-
-    if not STORY_FILE.exists():
-        raise FileNotFoundError(
-            f"Phase 8 story file not found: {STORY_FILE}"
-        )
-
-    with open(STORY_FILE, "r", encoding="utf-8") as file:
-        story = json.load(file)
-
-    scenes = story.get("scenes", [])
-
-    if len(scenes) != 20:
-        raise RuntimeError(
-            f"Expected 20 scenes, found {len(scenes)}"
-        )
-
-    print(f"Producing: {story.get('title', 'Tamil Story')}")
-    print(f"Total scenes: {len(scenes)}")
-
-    concat_file = OUTPUT_DIR / "segments.txt"
-
-    subtitle_entries = []
-    segment_paths = []
-
-    timeline = 0.0
-
-    for index, scene in enumerate(scenes, start=1):
-
-        narration = scene.get("narration_tamil", "").strip()
-
-        if not narration:
-            raise RuntimeError(
-                f"Scene {index} has no Tamil narration."
-            )
-
-        print(
-            f"Processing scene {index}/{len(scenes)}: "
-            f"{scene.get('scene_title', '')}"
-        )
-
-        image_path = create_scene_image(scene, index)
-
-        audio_path = AUDIO_DIR / f"scene_{index:02}.mp3"
-
-        video_path = VIDEO_DIR / f"scene_{index:02}.mp4"
-
-        await generate_narration(
-            narration,
-            audio_path
-        )
-
-        audio_duration = get_audio_duration(audio_path)
-
-        create_video_segment(
-            image_path,
-            audio_path,
-            video_path,
-            audio_duration
-        )
-
-        segment_paths.append(video_path)
-
-        subtitle_start = timeline
-        subtitle_end = timeline + audio_duration
-
-        subtitle_entries.append(
-            (
-                index,
-                subtitle_start,
-                subtitle_end,
-                narration
-            )
-        )
-
-        timeline += audio_duration + 0.5
-
-    # Create FFmpeg concat list.
-    with open(concat_file, "w", encoding="utf-8") as file:
+def create_concat_file(segment_paths):
+    with open(CONCAT_FILE, "w", encoding="utf-8") as file:
         for segment in segment_paths:
-            escaped = str(segment).replace("'", "'\\''")
-
-            file.write(
-                f"file '{escaped}'\n"
+            escaped = str(segment.resolve()).replace(
+                "'",
+                "'\\''"
             )
 
-    print("Combining all 20 scenes...")
+            file.write(f"file '{escaped}'\n")
+
+
+def combine_video():
+    print("Combining all scene segments...", flush=True)
 
     run_command([
         "ffmpeg",
         "-y",
+
         "-f", "concat",
         "-safe", "0",
-        "-i", str(concat_file),
+        "-i", str(CONCAT_FILE),
+
         "-c", "copy",
         "-movflags", "+faststart",
+
         str(FINAL_VIDEO)
     ])
 
-    # Create Tamil subtitle file.
-    with open(SUBTITLE_FILE, "w", encoding="utf-8") as file:
+    if not FINAL_VIDEO.exists():
+        raise RuntimeError("Final video was not created.")
+
+    if FINAL_VIDEO.stat().st_size == 0:
+        raise RuntimeError("Final video is empty.")
+
+
+# ============================================================
+# CREATE TAMIL SUBTITLES
+# ============================================================
+
+def create_subtitles(subtitle_entries):
+    with open(
+        SUBTITLE_FILE,
+        "w",
+        encoding="utf-8"
+    ) as file:
 
         for number, start, end, narration in subtitle_entries:
-
             file.write(f"{number}\n")
 
             file.write(
@@ -424,28 +373,171 @@ async def main():
 
             file.write(narration + "\n\n")
 
+
+# ============================================================
+# MAIN PRODUCTION
+# ============================================================
+
+async def main():
+
+    print("=" * 65)
+    print("TAMIL FANTASY VIDEO PRODUCTION - PHASE 11")
+    print("=" * 65)
+
+    story, scenes = load_story()
+
+    image_lookup = load_image_manifest(scenes)
+
+    print(f"Title: {story.get('title', 'Tamil Story')}")
+    print(f"Total scenes: {len(scenes)}")
+    print(f"Verified scene images: {len(image_lookup)}")
+    print(f"Voice: {VOICE}")
+    print("")
+
+    concat_paths = []
+    subtitle_entries = []
+
+    timeline = 0.0
+    commons_count = 0
+    fallback_count = 0
+
+    for index, scene in enumerate(scenes, start=1):
+
+        scene_number = int(
+            scene.get("scene_number", index)
+        )
+
+        scene_title = scene.get(
+            "scene_title",
+            f"Scene {scene_number}"
+        )
+
+        narration = scene.get(
+            "narration_tamil",
+            ""
+        ).strip()
+
+        if not narration:
+            raise RuntimeError(
+                f"Scene {scene_number} has no Tamil narration."
+            )
+
+        image_info = image_lookup[scene_number]
+        image_path = image_info["path"]
+
+        if image_info["source"] == "wikimedia_commons":
+            commons_count += 1
+        else:
+            fallback_count += 1
+
+        audio_path = (
+            AUDIO_DIR / f"scene_{scene_number:02}.mp3"
+        )
+
+        video_path = (
+            VIDEO_DIR / f"scene_{scene_number:02}.mp4"
+        )
+
+        print("-" * 65)
+        print(
+            f"Processing scene {index}/{len(scenes)}: "
+            f"{scene_title}"
+        )
+        print(f"Image: {image_path.name}")
+        print(f"Image source: {image_info['source']}")
+
+        # Generate Tamil narration.
+        print("Generating Tamil narration...")
+
+        await generate_narration(
+            narration,
+            audio_path
+        )
+
+        audio_duration = get_audio_duration(audio_path)
+
+        if audio_duration <= 0:
+            raise RuntimeError(
+                f"Invalid narration duration in scene {scene_number}."
+            )
+
+        print(
+            f"Narration duration: {audio_duration:.2f} seconds"
+        )
+
+        # Generate moving image video segment.
+        print("Creating cinematic moving scene...")
+
+        create_video_segment(
+            image_path=image_path,
+            audio_path=audio_path,
+            output_path=video_path,
+            audio_duration=audio_duration,
+            scene_index=index
+        )
+
+        concat_paths.append(video_path)
+
+        subtitle_entries.append(
+            (
+                scene_number,
+                timeline,
+                timeline + audio_duration,
+                narration
+            )
+        )
+
+        timeline += audio_duration + SCENE_TAIL_SECONDS
+
+    # --------------------------------------------------------
+    # Combine all scenes
+    # --------------------------------------------------------
+
+    create_concat_file(concat_paths)
+    combine_video()
+
+    # --------------------------------------------------------
+    # Generate subtitles
+    # --------------------------------------------------------
+
+    create_subtitles(subtitle_entries)
+
+    # --------------------------------------------------------
+    # Final report
+    # --------------------------------------------------------
+
     final_duration = get_audio_duration(FINAL_VIDEO)
 
-    print("----------------------------------")
-    print("PHASE 9 VIDEO PRODUCTION COMPLETE")
-    print("----------------------------------")
+    print("")
+    print("=" * 65)
+    print("PHASE 11 VIDEO PRODUCTION COMPLETE")
+    print("=" * 65)
+
     print(f"Title: {story.get('title', '')}")
     print(f"Scenes: {len(scenes)}")
-    print(f"Duration: {final_duration / 60:.2f} minutes")
+    print(f"Wikimedia images used: {commons_count}")
+    print(f"Generated illustrations used: {fallback_count}")
+    print(f"Final duration: {final_duration / 60:.2f} minutes")
+    print(f"Video size: {FINAL_VIDEO.stat().st_size / (1024 * 1024):.2f} MB")
     print(f"Video: {FINAL_VIDEO}")
     print(f"Subtitles: {SUBTITLE_FILE}")
 
     if final_duration < 300:
         print(
             "WARNING: Video is shorter than 5 minutes. "
-            "Review narration length before publishing."
+            "Review narration length."
         )
 
-    if final_duration > 600:
+    elif final_duration > 600:
         print(
             "WARNING: Video is longer than 10 minutes. "
-            "Review narration length before publishing."
+            "Review narration length."
         )
+
+    else:
+        print("Duration check: PASSED (5-10 minutes).")
+
+    print("=" * 65)
 
 
 if __name__ == "__main__":
