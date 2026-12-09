@@ -10,21 +10,37 @@ permissions:
 jobs:
   test-images:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
+      # -----------------------------------------
+      # 1. Checkout repository
+      # -----------------------------------------
+
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # -----------------------------------------
+      # 2. Set up Python
+      # -----------------------------------------
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      # -----------------------------------------
+      # 3. Install dependencies
+      # -----------------------------------------
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install pillow requests google-genai
+
+      # -----------------------------------------
+      # 4. Generate Tamil story
+      # -----------------------------------------
 
       - name: Generate Tamil story
         env:
@@ -32,13 +48,72 @@ jobs:
         run: |
           python app/story_test.py
 
+      # -----------------------------------------
+      # 5. Display generated image queries
+      # -----------------------------------------
+
+      - name: Display image search queries
+        if: always()
+        run: |
+          echo "======================================"
+          echo "GENERATED IMAGE SEARCH QUERIES"
+          echo "======================================"
+
+          if [ -f output/story/story.json ]; then
+            python -c "import json; s=json.load(open('output/story/story.json', encoding='utf-8')); [print('Scene {}: {}'.format(x.get('scene_number', '?'), x.get('image_search_query', 'MISSING'))) for x in s.get('scenes', [])]"
+          else
+            echo "Story JSON not found."
+          fi
+
+      # -----------------------------------------
+      # 6. Download scene images
+      # -----------------------------------------
+
       - name: Download scene images
+        if: success()
         run: |
           python app/scene_images.py
 
+      # -----------------------------------------
+      # 7. Display missing scene report
+      # -----------------------------------------
+
+      - name: Display missing scene report
+        if: always()
+        run: |
+          echo "======================================"
+          echo "MISSING SCENE REPORT"
+          echo "======================================"
+
+          if [ -f output/scene_images/missing_scenes.json ]; then
+            cat output/scene_images/missing_scenes.json
+          else
+            echo "Missing scene report not found."
+          fi
+
+          echo ""
+          echo "======================================"
+          echo "IMAGE DOWNLOAD SUMMARY"
+          echo "======================================"
+
+          if [ -f output/scene_images/manifest.json ]; then
+            python -c "import json; m=json.load(open('output/scene_images/manifest.json', encoding='utf-8')); print('Images downloaded:', len(m))"
+          else
+            echo "Image manifest not found."
+          fi
+
+      # -----------------------------------------
+      # 8. Verify downloaded images
+      # -----------------------------------------
+
       - name: Verify downloaded images
+        if: success()
         run: |
           python -c "import json; m=json.load(open('output/scene_images/manifest.json', encoding='utf-8')); print('Images downloaded:', len(m)); assert len(m) == 20, 'Expected 20 images'"
+
+      # -----------------------------------------
+      # 9. Save image collection and reports
+      # -----------------------------------------
 
       - name: Save image collection
         if: always()
@@ -48,5 +123,6 @@ jobs:
           path: |
             output/scene_images/
             output/story/story.json
+            output/story/story_tamil.txt
           if-no-files-found: warn
           retention-days: 7
