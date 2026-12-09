@@ -27,7 +27,7 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 
 USER_AGENT = (
     "TamilTrendYouTubeAutomation/1.0 "
-    "(Python automated image downloader)"
+    "(Python requests image downloader)"
 )
 
 MIN_WIDTH = 1280
@@ -37,12 +37,11 @@ MAX_RETRIES = 7
 REQUEST_TIMEOUT = 60
 
 MAX_SEARCH_RESULTS = 25
+THUMBNAIL_WIDTH = 2000
 
 SEARCH_DELAY = 8
 DOWNLOAD_DELAY = 10
 SCENE_DELAY = 5
-
-THUMBNAIL_WIDTH = 1600
 
 
 # ============================================================
@@ -50,52 +49,20 @@ THUMBNAIL_WIDTH = 1600
 # ============================================================
 
 CAMERA_TERMS = [
-    "wide angle",
-    "wide shot",
-    "close up",
-    "close-up",
-    "medium shot",
-    "long shot",
-    "low angle",
-    "high angle",
-    "eye level",
-    "upward tilted",
-    "downward tilted",
-    "upward angle",
-    "downward angle",
-    "camera movement",
-    "camera slowly",
-    "camera pans",
-    "camera zooms",
-    "cinematic lighting",
-    "dramatic lighting",
-    "film still",
-    "shot of",
-    "view of",
-    "looking at",
-    "facing towards",
-    "photorealistic",
-    "realistic 3d",
-    "3d render",
-    "ultra detailed",
-    "dramatic composition",
-    "depth of field",
-    "foreground",
-    "background",
-    "composition",
-    "camera",
-    "tilted",
-    "upward",
-    "downward",
-    "angle",
-    "wide",
-    "close",
-    "cinematic",
-    "realistic",
-    "dramatic",
-    "lighting",
-    "shot",
-    "scene",
+    "wide angle", "wide shot", "close up", "close-up",
+    "medium shot", "long shot", "low angle", "high angle",
+    "eye level", "upward tilted", "downward tilted",
+    "upward angle", "downward angle", "camera movement",
+    "camera slowly", "camera pans", "camera zooms",
+    "cinematic lighting", "dramatic lighting", "film still",
+    "shot of", "view of", "looking at", "facing towards",
+    "photorealistic", "realistic 3d", "3d render",
+    "ultra detailed", "dramatic composition",
+    "depth of field", "foreground", "background",
+    "composition", "camera", "tilted", "upward",
+    "downward", "angle", "cinematic", "realistic",
+    "dramatic", "lighting", "render", "ultra",
+    "detailed", "shot", "scene"
 ]
 
 STOPWORDS = {
@@ -104,67 +71,95 @@ STOPWORDS = {
     "after", "through", "where", "while", "when",
     "there", "their", "they", "them", "this",
     "that", "these", "those", "his", "her",
-    "its", "our", "your", "who", "which",
-    "what", "are", "was", "were", "been",
-    "being", "have", "has", "had", "will",
-    "would", "could", "should", "can", "may",
-    "might", "must", "shall", "does", "did",
-    "for", "but", "not", "all", "any",
-    "one", "two", "three", "four", "five",
-    "six", "seven", "eight", "nine", "ten",
-    "very", "more", "most", "some", "many",
-    "each", "every", "other", "another",
-    "ancient", "mysterious", "magical",
-    "fantasy", "fantastic", "beautiful",
-    "detailed", "ornate", "epic", "powerful",
-    "standing", "walking", "sitting",
-    "appears", "appearing", "emerges",
-    "shows", "showing", "reveals",
-    "revealing", "surrounded", "illuminated",
-    "inside", "outside", "scene",
+    "its", "our", "your", "who", "which", "what",
+    "are", "was", "were", "been", "being",
+    "have", "has", "had", "will", "would",
+    "could", "should", "can", "may", "might",
+    "must", "shall", "does", "did", "for",
+    "but", "not", "all", "any", "one", "two",
+    "three", "four", "five", "six", "seven",
+    "eight", "nine", "ten", "very", "more",
+    "most", "some", "many", "each", "every",
+    "other", "another", "inside", "outside",
+    "standing", "walking", "sitting", "appears",
+    "appearing", "emerges", "shows", "showing",
+    "reveals", "revealing", "surrounded",
+    "illuminated", "beautiful", "magical",
+    "mysterious", "fantasy", "fantastic",
+    "ornate", "epic", "powerful", "file",
+    "image", "picture", "visual", "artwork",
+    "digital", "quality", "resolution", "style",
+    "atmosphere", "mood"
 }
 
-# These words alone are not enough to prove relevance.
-GENERIC_MATCH_TERMS = {
-    "interior",
-    "exterior",
-    "wooden",
-    "building",
-    "structure",
-    "view",
-    "landscape",
-    "nature",
-    "beautiful",
-    "ancient",
-    "historic",
-    "historical",
-    "old",
-    "new",
-    "dark",
-    "light",
-    "large",
-    "small",
-    "road",
-    "mountain",
-    "forest",
-    "village",
-    "house",
-    "temple",
-    "stone",
-    "wall",
-    "door",
-    "sky",
-    "water",
-    "river",
-    "tree",
-    "trees",
-    "cloud",
-    "clouds",
+# Words that should not independently prove relevance.
+GENERIC_TERMS = {
+    "interior", "exterior", "wooden", "building",
+    "structure", "view", "landscape", "nature",
+    "beautiful", "ancient", "historic", "historical",
+    "old", "new", "dark", "light", "large", "small",
+    "road", "mountain", "forest", "village", "house",
+    "temple", "stone", "wall", "door", "sky", "water",
+    "river", "tree", "trees", "cloud", "clouds",
+    "tamil", "nadu", "india", "indian"
+}
+
+# Alternative terms for common visual subjects.
+SYNONYMS = {
+    "coastline": [
+        "coast", "beach", "shore", "seashore",
+        "seaside", "coastal"
+    ],
+    "coast": [
+        "coastline", "beach", "shore", "seashore"
+    ],
+    "dawn": [
+        "sunrise", "morning", "sunlight"
+    ],
+    "sunrise": [
+        "dawn", "morning", "sunlight"
+    ],
+    "mountain": [
+        "mountains", "peak", "hill", "highlands"
+    ],
+    "mountains": [
+        "mountain", "peak", "hill", "highlands"
+    ],
+    "forest": [
+        "woodland", "jungle", "trees"
+    ],
+    "village": [
+        "hamlet", "rural", "settlement"
+    ],
+    "mansion": [
+        "manor", "estate", "palace", "house"
+    ],
+    "temple": [
+        "shrine", "sanctuary", "pagoda"
+    ],
+    "river": [
+        "stream", "waterway"
+    ],
+    "waterfall": [
+        "falls", "cascade"
+    ],
+    "desert": [
+        "sand dunes", "dunes", "arid"
+    ],
+    "cave": [
+        "cavern", "grotto"
+    ],
+    "castle": [
+        "fortress", "fort", "palace"
+    ],
+    "ruins": [
+        "ruined", "archaeological", "remains"
+    ],
 }
 
 
 # ============================================================
-# TEXT PROCESSING
+# TEXT HELPERS
 # ============================================================
 
 def clean_text(value):
@@ -229,7 +224,7 @@ def keywords(value):
 
 
 # ============================================================
-# LOAD STORY
+# STORY LOADING
 # ============================================================
 
 def load_story():
@@ -260,7 +255,7 @@ def load_story():
 
 
 # ============================================================
-# SEARCH QUERY GENERATION
+# SCENE QUERY GENERATION
 # ============================================================
 
 def get_scene_query(scene):
@@ -271,49 +266,79 @@ def get_scene_query(scene):
         ""
     )
 
-    title_words = keywords(title)
-    prompt_words = keywords(prompt)
+    ignored_terms = {
+        "ultra", "render", "realistic",
+        "photorealistic", "cinematic",
+        "detailed", "quality", "resolution",
+        "lighting", "dramatic", "beautiful",
+        "epic", "fantasy", "style", "visual",
+        "artwork", "image", "picture",
+        "illustration", "digital", "composition",
+        "atmosphere", "mood", "weathered",
+        "foreground", "background", "camera"
+    }
 
     combined = []
 
-    for word in title_words:
+    for word in keywords(title) + keywords(prompt):
 
-        if word not in combined:
+        if (
+            word not in ignored_terms
+            and word not in combined
+        ):
             combined.append(word)
 
-    for word in prompt_words:
-
-        if word not in combined:
-            combined.append(word)
-
-    if len(combined) < 2:
+    if not combined:
 
         raise ValueError(
-            "Not enough useful keywords for scene: "
-            + str(title)
+            f"No useful search keywords for scene: {title}"
         )
 
-    return " ".join(combined[:7])
+    return " ".join(combined[:6])
 
 
 def build_search_queries(query):
 
     words = query.split()
 
-    queries = [
+    queries = []
+
+    # Full query.
+    queries.append(
         "filetype:bitmap " + query
-    ]
+    )
 
-    if len(words) >= 4:
+    # Shorter query.
+    if len(words) >= 3:
 
-        narrower = "filetype:bitmap " + " ".join(
-            words[:4]
+        queries.append(
+            "filetype:bitmap "
+            + " ".join(words[:3])
         )
 
-        if narrower not in queries:
-            queries.append(narrower)
+    # Search the subject using alternative terms.
+    subject_words = [
+        word for word in words
+        if word not in GENERIC_TERMS
+    ]
 
-    return queries
+    for word in subject_words:
+
+        alternatives = SYNONYMS.get(word, [])
+
+        if alternatives:
+
+            alternative_query = (
+                "filetype:bitmap "
+                + " ".join(alternatives[:2])
+            )
+
+            queries.append(alternative_query)
+
+            break
+
+    # Keep API traffic controlled.
+    return list(dict.fromkeys(queries))[:3]
 
 
 # ============================================================
@@ -327,7 +352,6 @@ def license_is_allowed(license_name):
 
     value = clean_text(license_name)
 
-    # Reject restrictive licenses.
     if (
         "noncommercial" in value
         or "non commercial" in value
@@ -356,7 +380,7 @@ def license_is_allowed(license_name):
 
 
 # ============================================================
-# HTTP REQUEST WITH EXPONENTIAL BACKOFF
+# HTTP REQUEST WITH RETRIES
 # ============================================================
 
 def request_with_retry(params=None, url=None):
@@ -366,10 +390,10 @@ def request_with_retry(params=None, url=None):
         "Accept": (
             "image/avif,image/webp,image/apng,"
             "image/jpeg,image/png,*/*"
-        ),
+        )
     }
 
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(1, 8):
 
         try:
 
@@ -407,26 +431,25 @@ def request_with_retry(params=None, url=None):
 
                         wait = min(
                             300,
-                            30 * (2 ** attempt)
+                            30 * (2 ** (attempt - 1))
                         )
 
                 else:
 
                     wait = min(
                         300,
-                        30 * (2 ** attempt)
+                        30 * (2 ** (attempt - 1))
                     )
 
                 wait += random.uniform(2, 8)
 
                 print(
                     f"HTTP {response.status_code}. "
-                    f"Retry {attempt + 1}/{MAX_RETRIES}. "
+                    f"Retry {attempt}/7. "
                     f"Waiting {wait:.1f} seconds."
                 )
 
                 time.sleep(wait)
-
                 continue
 
             response.raise_for_status()
@@ -435,23 +458,17 @@ def request_with_retry(params=None, url=None):
 
         except requests.RequestException as error:
 
-            if attempt == MAX_RETRIES - 1:
-
-                print(
-                    "Final request failure: "
-                    + str(error)
-                )
-
+            if attempt == 7:
                 raise
 
             wait = min(
                 180,
-                20 * (2 ** attempt)
+                20 * (2 ** (attempt - 1))
             )
 
             print(
                 f"Request error: {error}. "
-                f"Retrying after {wait} seconds."
+                f"Retrying in {wait} seconds."
             )
 
             time.sleep(wait)
@@ -469,9 +486,7 @@ def search_commons(query):
 
     candidates = []
 
-    search_queries = build_search_queries(query)
-
-    for search_query in search_queries:
+    for search_query in build_search_queries(query):
 
         print(
             f"Commons search: {search_query}"
@@ -488,7 +503,7 @@ def search_commons(query):
             "iiprop": (
                 "url|size|mime|extmetadata"
             ),
-            "iiurlwidth": THUMBNAIL_WIDTH,
+            "iiurlwidth": THUMBNAIL_WIDTH
         }
 
         response = request_with_retry(
@@ -545,65 +560,62 @@ def search_commons(query):
             ):
                 continue
 
-            thumbnail_url = info.get(
-                "thumburl",
-                ""
-            )
+            original_url = info.get("url", "")
+            thumbnail_url = info.get("thumburl", "")
 
-            original_url = info.get(
-                "url",
-                ""
-            )
-
-            if not thumbnail_url and not original_url:
+            if not original_url and not thumbnail_url:
                 continue
 
-            candidate = {
+            candidates.append({
                 "title": page.get("title", ""),
                 "description": metadata.get(
-                    "ImageDescription",
-                    {}
+                    "ImageDescription", {}
                 ).get("value", ""),
                 "author": metadata.get(
-                    "Artist",
-                    {}
-                ).get(
-                    "value",
-                    "Unknown"
-                ),
+                    "Artist", {}
+                ).get("value", "Unknown"),
                 "license": license_name,
                 "license_url": metadata.get(
-                    "LicenseUrl",
-                    {}
+                    "LicenseUrl", {}
                 ).get("value", ""),
                 "source_url": info.get(
-                    "descriptionurl",
-                    ""
+                    "descriptionurl", ""
                 ),
                 "download_url": original_url,
                 "thumbnail_url": thumbnail_url,
                 "mime": mime,
                 "width": info.get("width", 0),
-                "height": info.get("height", 0),
-            }
+                "height": info.get("height", 0)
+            })
 
-            candidates.append(candidate)
-
-        # Avoid rapid successive API requests.
         time.sleep(SEARCH_DELAY)
 
     unique = {}
 
     for candidate in candidates:
-
         unique[candidate["title"]] = candidate
 
     return list(unique.values())
 
 
 # ============================================================
-# RELEVANCE SCORING
+# SEMANTIC RELEVANCE
 # ============================================================
+
+def expand_keywords(words):
+
+    expanded = set(words)
+
+    for word in words:
+
+        for synonym in SYNONYMS.get(word, []):
+
+            expanded.update(
+                keywords(synonym)
+            )
+
+    return expanded
+
 
 def relevance_score(candidate, query):
 
@@ -617,18 +629,20 @@ def relevance_score(candidate, query):
         keywords(candidate.get("description", ""))
     )
 
-    title_matches = query_words.intersection(
+    expanded = expand_keywords(query_words)
+
+    title_matches = expanded.intersection(
         title_words
     )
 
-    description_matches = query_words.intersection(
+    description_matches = expanded.intersection(
         description_words
     )
 
-    score = (
-        len(title_matches) * 4
-        + len(description_matches)
-    )
+    title_score = len(title_matches) * 4
+    description_score = len(description_matches)
+
+    score = title_score + description_score
 
     return (
         score,
@@ -643,13 +657,17 @@ def select_candidate(candidates, query):
 
     query_words = set(keywords(query))
 
-    specific_words = (
-        query_words - GENERIC_MATCH_TERMS
+    subject_words = (
+        query_words - GENERIC_TERMS
+    )
+
+    expanded_subjects = expand_keywords(
+        subject_words
     )
 
     print(
-        "Scene-specific keywords: "
-        + ", ".join(sorted(specific_words))
+        "Subject keywords: "
+        + ", ".join(sorted(subject_words))
     )
 
     for candidate in candidates:
@@ -665,29 +683,41 @@ def select_candidate(candidates, query):
 
         candidate["relevance_score"] = score
 
-        print(
-            f"Candidate: {candidate['title']} | "
-            f"Score: {score} | "
-            f"Title matches: "
-            f"{sorted(title_matches)}"
+        all_matches = (
+            title_matches | description_matches
         )
 
-        specific_title_matches = (
-            title_matches.intersection(
-                specific_words
+        subject_matches = (
+            expanded_subjects.intersection(
+                all_matches
             )
         )
 
-        # Require at least two title matches.
-        # At least one must be a scene-specific term.
-        # This intentionally rejects weak matches.
+        print(
+            f"Candidate: {candidate['title']} | "
+            f"Score: {score} | "
+            f"Matches: {sorted(all_matches)}"
+        )
+
+        # At least one subject-specific match is required.
+        # Prefer a match in the image title.
+        title_subject_matches = (
+            expanded_subjects.intersection(
+                title_matches
+            )
+        )
+
         valid = (
-            len(title_matches) >= 2
-            and len(specific_title_matches) >= 1
-            and score >= 8
+            len(subject_matches) >= 1
+            and score >= 3
         )
 
         if valid:
+
+            # Prefer candidates with subject matches in title.
+            candidate["title_subject_matches"] = len(
+                title_subject_matches
+            )
 
             ranked.append(candidate)
 
@@ -696,6 +726,7 @@ def select_candidate(candidates, query):
 
     ranked.sort(
         key=lambda item: (
+            item["title_subject_matches"],
             item["relevance_score"],
             item["width"] * item["height"]
         ),
@@ -722,13 +753,13 @@ def download_image(candidate, output_path):
         return False
 
     print(
-        "Selected image URL: "
+        "Using image URL: "
         + image_url
     )
 
     print(
         f"Waiting {DOWNLOAD_DELAY} seconds "
-        "before image download."
+        "before downloading."
     )
 
     time.sleep(DOWNLOAD_DELAY)
@@ -742,8 +773,7 @@ def download_image(candidate, output_path):
         image_data = response.content
 
         if not image_data:
-
-            print("Downloaded file is empty.")
+            print("Downloaded image is empty.")
             return False
 
         image = Image.open(
@@ -763,8 +793,7 @@ def download_image(candidate, output_path):
         width, height = image.size
 
         print(
-            f"Actual image dimensions: "
-            f"{width}x{height}"
+            f"Actual dimensions: {width}x{height}"
         )
 
         if (
@@ -773,8 +802,7 @@ def download_image(candidate, output_path):
         ):
 
             print(
-                "Rejected: insufficient resolution. "
-                f"Required: {MIN_WIDTH}x{MIN_HEIGHT}."
+                "Image rejected: insufficient resolution."
             )
 
             return False
@@ -787,7 +815,7 @@ def download_image(candidate, output_path):
         )
 
         print(
-            f"Image successfully saved: {output_path}"
+            f"Image saved: {output_path}"
         )
 
         return True
@@ -795,8 +823,7 @@ def download_image(candidate, output_path):
     except Exception as error:
 
         print(
-            "Image download failed: "
-            + str(error)
+            f"Image download failed: {error}"
         )
 
         return False
@@ -871,11 +898,13 @@ def save_progress(manifest):
                 f"Local file: {item['local_file']}\n"
             )
 
-            file.write("\n" + "-" * 60 + "\n\n")
+            file.write(
+                "\n" + "-" * 60 + "\n\n"
+            )
 
 
 # ============================================================
-# MAIN PROCESS
+# MAIN
 # ============================================================
 
 def main():
@@ -926,7 +955,7 @@ def main():
         candidates = search_commons(query)
 
         print(
-            f"Total unique licensed candidates: "
+            f"Unique licensed candidates: "
             f"{len(candidates)}"
         )
 
@@ -941,8 +970,7 @@ def main():
                 f"No sufficiently relevant licensed "
                 f"image found for scene {index}: {title}. "
                 f"Search query: {query}. "
-                "The script stopped rather than accepting "
-                "an unrelated image."
+                "No unrelated image was accepted."
             )
 
         print(
@@ -964,8 +992,7 @@ def main():
 
             raise RuntimeError(
                 f"Image download or validation failed "
-                f"for scene {index}: {title}. "
-                "Check Wikimedia rate limits and image URL."
+                f"for scene {index}: {title}."
             )
 
         record = {
@@ -986,12 +1013,12 @@ def main():
             "relevance_score": selected["relevance_score"],
             "local_file": str(
                 output_path.relative_to(ROOT)
-            ),
+            )
         }
 
         manifest.append(record)
 
-        # Save progress after every successful scene.
+        # Save progress after each successful download.
         save_progress(manifest)
 
         print(
