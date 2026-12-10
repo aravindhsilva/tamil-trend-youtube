@@ -59,7 +59,7 @@ jobs:
           name: tamil-cinematic-scene-images
           path: restore-scene-images
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: 48585766699
+          run-id: 48619566435
 
       - name: Place images in production folder
         run: |
