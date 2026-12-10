@@ -44,7 +44,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: 48130674142
 
-      # Download the Phase 11 artifact into a temporary folder.
+      # Download the previous Phase 11 image artifact.
       - name: Download previous Phase 11 image artifact
         uses: actions/download-artifact@v4
         with:
@@ -187,12 +187,14 @@ jobs:
           print("SUCCESS: All 20 scene images verified.")
           PY
 
-      # Preserve completed images even if generation fails.
-      - name: Upload cinematic scene images
+      # Preserve images and story together for Phase 9.
+      - name: Upload cinematic scene images and story
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tamil-cinematic-scene-images
-          path: output/scene_images/
+          path: |
+            output/scene_images/
+            output/story/
           if-no-files-found: warn
           retention-days: 7
