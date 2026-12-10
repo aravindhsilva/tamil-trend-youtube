@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   produce-video:
@@ -15,6 +16,52 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Find latest successful Phase 11 run
+        id: find-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RESPONSE=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/scene-images-test.yml/runs?status=completed&per_page=20")
+
+          RUN_ID=$(echo "$RESPONSE" | jq -r \
+            --arg branch "$GITHUB_REF_NAME" \
+            '.workflow_runs[]
+             | select(.conclusion == "success" and .head_branch == $branch)
+             | .id' | head -n 1)
+
+          if [ -z "$RUN_ID" ]; then
+            echo "ERROR: No successful Phase 11 run found on this branch."
+            exit 1
+          fi
+
+          echo "Using Phase 11 run ID: $RUN_ID"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download Phase 11 images and story
+        uses: actions/download-artifact@v4
+        with:
+          name: tamil-scene-images-test
+          run-id: ${{ steps.find-run.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: output
+
+      - name: Verify downloaded files
+        run: |
+          echo "Checking story files..."
+          test -f output/story/story.json
+          test -f output/story/story_tamil.txt
+
+          echo "Checking image manifest..."
+          test -f output/scene_images/manifest.json
+
+          python -c "import json; m=json.load(open('output/scene_images/manifest.json', encoding='utf-8')); print('Images downloaded:', len(m)); assert len(m) == 20, 'Expected exactly 20 images'"
+
+          echo "Phase 11 files verified successfully."
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,21 +78,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install pillow edge-tts requests google-api-python-client google-auth-httplib2 google-auth-oauthlib
 
-      - name: Generate Tamil story
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python app/story_test.py
-
-      - name: Check generated story
-        run: |
-          test -f output/story/story.json
-          test -f output/story/story_tamil.txt
-          python -c "import json; s=json.load(open('output/story/story.json', encoding='utf-8')); print('Scenes:', len(s['scenes']))"
-
       - name: Generate Tamil video
         run: |
           python app/phase9_video.py
+
+      - name: Verify generated video
+        run: |
+          test -s output/phase9/tamil_fantasy_movie.mp4
+          test -s output/phase9/tamil_subtitles.srt
+          ls -lh output/phase9/
 
       - name: Upload video to YouTube
         env:
