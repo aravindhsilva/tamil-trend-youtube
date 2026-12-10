@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Restore Phase 8 Tamil story.
+      # Restore the Phase 8 story.
       - name: Restore Phase 8 story artifact
         uses: actions/download-artifact@v4
         with:
@@ -44,27 +44,73 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: 48130674142
 
-      # Restore the 19 completed images.
-      - name: Restore Phase 11 completed images
+      # Download the Phase 11 artifact into a temporary folder.
+      - name: Download previous Phase 11 image artifact
         uses: actions/download-artifact@v4
         with:
           name: tamil-cinematic-scene-images
-          path: output/scene_images
+          path: restore-scene-images
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: 48585766699
 
+      # Handle both flat and nested artifact structures.
+      - name: Restore images to correct folder
+        run: |
+          set -e
+
+          mkdir -p output/scene_images
+
+          echo "Inspecting downloaded artifact..."
+          find restore-scene-images -maxdepth 4 -type f
+
+          if [ -f restore-scene-images/scene_images/manifest.json ]; then
+            SOURCE_DIR="restore-scene-images/scene_images"
+          elif [ -f restore-scene-images/manifest.json ]; then
+            SOURCE_DIR="restore-scene-images"
+          else
+            echo "ERROR: manifest.json not found in downloaded artifact."
+            exit 1
+          fi
+
+          echo "Using image source folder: $SOURCE_DIR"
+
+          cp -a "$SOURCE_DIR"/. output/scene_images/
+
+          echo "Restored files:"
+          find output/scene_images -maxdepth 2 -type f
+
+      # Verify both restored artifacts.
       - name: Verify restored files
         run: |
+          set -e
+
           echo "Checking restored story..."
-          ls -lah output/story
           test -f output/story/story.json
+          ls -lh output/story/story.json
 
           echo "Checking restored scene images..."
-          ls -lah output/scene_images
           test -f output/scene_images/manifest.json
           test -f output/scene_images/missing_scenes.json
 
-          echo "Restoration checks passed."
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          folder = Path("output/scene_images")
+          manifest = json.loads(
+              (folder / "manifest.json").read_text(encoding="utf-8")
+          )
+
+          print("Manifest entries:", len(manifest))
+
+          for item in manifest:
+              image = folder / item["image_file"]
+              print(
+                  item["scene_number"],
+                  item["scene_title"],
+                  "FOUND" if image.exists() else "MISSING"
+              )
+          PY
 
       - name: Install dependencies
         run: |
@@ -81,12 +127,14 @@ jobs:
           fi
           echo "AI Horde API key is configured."
 
+      # Resume generation: valid images are skipped.
       - name: Generate missing scene images
         env:
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
           python app/scene_images.py
 
+      # Verify all 20 images.
       - name: Verify all 20 scene images
         run: |
           python - <<'PY'
@@ -105,7 +153,10 @@ jobs:
           )
 
           print("Images recorded:", len(manifest))
-          assert len(manifest) == 20, "Expected exactly 20 images"
+
+          assert len(manifest) == 20, (
+              "Expected exactly 20 images"
+          )
 
           scene_numbers = {
               int(item["scene_number"]) for item in manifest
@@ -136,7 +187,8 @@ jobs:
           print("SUCCESS: All 20 scene images verified.")
           PY
 
-      - name: Upload completed cinematic scene images
+      # Preserve completed images even if generation fails.
+      - name: Upload cinematic scene images
         if: always()
         uses: actions/upload-artifact@v4
         with:
