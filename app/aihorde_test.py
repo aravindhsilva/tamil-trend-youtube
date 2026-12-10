@@ -2,23 +2,28 @@
 import os
 import time
 import base64
+from io import BytesIO
 from pathlib import Path
 
 import requests
+from PIL import Image, UnidentifiedImageError
 
 
-# ==================================================
+# ============================================================
 # CONFIGURATION
-# ==================================================
+# ============================================================
 
 API = "https://aihorde.net/api/v2"
+
+MODEL_API = (
+    "https://models.aihorde.net/api/"
+    "model_references/v2/image_generation"
+)
 
 API_KEY = os.environ.get("AI_HORDE_API_KEY")
 
 if not API_KEY:
-    raise RuntimeError(
-        "AI_HORDE_API_KEY secret is missing from GitHub Actions"
-    )
+    raise RuntimeError("AI_HORDE_API_KEY GitHub secret is missing")
 
 HEADERS = {
     "apikey": API_KEY,
@@ -30,82 +35,152 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 OUTPUT_IMAGE = OUTPUT_DIR / "cinematic_test.png"
 
-TIMEOUT_SECONDS = 480
+GENERATION_TIMEOUT = 480
 POLL_INTERVAL = 5
 
 
-# ==================================================
-# PHOTOREALISTIC IMAGE PROMPT
-# ==================================================
+# ============================================================
+# IMAGE PROMPTS
+# ============================================================
 
-PROMPT = (
-    "Photorealistic cinematic movie still of an ancient South Indian "
-    "Dravidian stone temple standing in a misty mountain forest at sunrise. "
-    "Magnificent traditional temple architecture, intricate stone carvings, "
-    "weathered granite pillars, ancient temple entrance, atmospheric fog, "
-    "golden sunlight streaming through trees, realistic natural textures, "
-    "dramatic cinematic lighting, volumetric light rays, detailed environment, "
-    "professional film cinematography, realistic photography, "
-    "wide establishing shot, 35mm lens, high dynamic range, "
-    "ultra detailed, natural colors, masterpiece"
+POSITIVE_PROMPT = (
+    "Photorealistic cinematic movie still of a magnificent ancient "
+    "South Indian Dravidian stone temple in a misty mountain forest "
+    "at sunrise. Intricate granite carvings, enormous traditional "
+    "temple pillars, ancient architecture, golden sunlight passing "
+    "through trees, atmospheric mountain fog, realistic natural "
+    "textures, dramatic cinematic lighting, volumetric light rays, "
+    "professional film cinematography, wide establishing shot, "
+    "35mm lens, realistic photography, high detail, natural colors."
+)
+
+NEGATIVE_PROMPT = (
+    "nsfw, nude, naked, sexual content, erotic, pornography, "
+    "gore, blood, blurry, low quality, cartoon, anime, painting, "
+    "illustration, distorted architecture, text, watermark."
 )
 
 
-# ==================================================
-# SELECT AVAILABLE IMAGE MODEL
-# ==================================================
+# ============================================================
+# HTTP HELPER
+# ============================================================
 
-def get_available_model():
-
-    print("Checking AI Horde image models...")
+def get_json(url, headers=None, params=None, timeout=45):
 
     response = requests.get(
-        f"{API}/status/models",
-        params={"type": "image"},
-        timeout=30
+        url,
+        headers=headers,
+        params=params,
+        timeout=timeout
     )
 
     response.raise_for_status()
 
-    models = response.json()
+    return response.json()
 
-    active_models = [
-        model for model in models
-        if model.get("count", 0) > 0
-    ]
 
-    if not active_models:
-        raise RuntimeError(
-            "No active AI Horde image-generation workers available"
-        )
+# ============================================================
+# GET VERIFIED SFW MODELS
+# ============================================================
 
-    # Prefer XL models when active workers are available.
-    xl_models = [
-        model for model in active_models
-        if "xl" in model.get("name", "").lower()
-    ]
+def get_available_model():
 
-    candidates = xl_models if xl_models else active_models
+    print("Checking active AI Horde image workers...")
 
-    selected = max(
-        candidates,
-        key=lambda model: model.get("count", 0)
+    active_models = get_json(
+        f"{API}/status/models",
+        headers=HEADERS,
+        params={"type": "image"},
+        timeout=45
     )
 
+    print("Loading official model safety metadata...")
+
+    catalogue = get_json(
+        MODEL_API,
+        timeout=45
+    )
+
+    if not isinstance(active_models, list):
+        raise RuntimeError("Unexpected active-model response")
+
+    if not isinstance(catalogue, dict):
+        raise RuntimeError("Unexpected model catalogue response")
+
+    candidates = []
+
+    for worker_model in active_models:
+
+        name = worker_model.get("name", "")
+        worker_count = worker_model.get("count", 0)
+
+        if not name or worker_count <= 0:
+            continue
+
+        metadata = catalogue.get(name)
+
+        # Never select a model without official metadata.
+        if not isinstance(metadata, dict):
+            print("Skipping unverified model:", name)
+            continue
+
+        # Only accept models explicitly marked SFW.
+        if metadata.get("nsfw") is not False:
+            print("Skipping NSFW/unverified model:", name)
+            continue
+
+        if "nsfw" in name.lower():
+            print("Skipping NSFW-named model:", name)
+            continue
+
+        baseline = str(metadata.get("baseline", ""))
+
+        candidates.append({
+            "name": name,
+            "workers": worker_count,
+            "baseline": baseline
+        })
+
+    if not candidates:
+        raise RuntimeError(
+            "No active models with verified SFW metadata. "
+            "Please try again later."
+        )
+
+    # Prefer SDXL models for detailed cinematic scenes.
+    sdxl_candidates = [
+        item for item in candidates
+        if "xl" in item["baseline"].lower()
+        or "xl" in item["name"].lower()
+    ]
+
+    selected_pool = (
+        sdxl_candidates if sdxl_candidates else candidates
+    )
+
+    selected = max(
+        selected_pool,
+        key=lambda item: item["workers"]
+    )
+
+    print("------------------------------------------")
     print("Selected model:", selected["name"])
-    print("Available workers:", selected.get("count", 0))
+    print("Model baseline:", selected["baseline"])
+    print("Available workers:", selected["workers"])
+    print("Verified SFW metadata: YES")
+    print("------------------------------------------")
 
     return selected["name"]
 
 
-# ==================================================
-# SUBMIT IMAGE GENERATION
-# ==================================================
+# ============================================================
+# SUBMIT GENERATION REQUEST
+# ============================================================
 
 def submit_generation(model_name):
 
     payload = {
-        "prompt": PROMPT,
+        "prompt": POSITIVE_PROMPT + "###" + NEGATIVE_PROMPT,
 
         "params": {
             "width": 768,
@@ -119,17 +194,17 @@ def submit_generation(model_name):
 
         "models": [model_name],
 
-        # Keep NSFW generation disabled.
+        # This is a safe-for-work request.
         "nsfw": False,
 
-        # Do not request a censorship placeholder.
-        "censor_nsfw": False,
+        # Keep the safety filter enabled.
+        "censor_nsfw": True,
 
         "r2": True,
         "shared": False
     }
 
-    print("Submitting image-generation request...")
+    print("Submitting SFW image-generation request...")
 
     response = requests.post(
         f"{API}/generate/async",
@@ -149,42 +224,35 @@ def submit_generation(model_name):
             f"AI Horde did not return a request ID: {result}"
         )
 
-    print("Generation request ID:", request_id)
+    print("Request ID:", request_id)
 
     return request_id
 
 
-# ==================================================
-# WAIT FOR IMAGE GENERATION
-# ==================================================
+# ============================================================
+# WAIT FOR GENERATION
+# ============================================================
 
 def wait_for_generation(request_id):
 
     print("Waiting for image generation...")
 
-    deadline = time.time() + TIMEOUT_SECONDS
+    deadline = time.time() + GENERATION_TIMEOUT
 
     while time.time() < deadline:
 
         time.sleep(POLL_INTERVAL)
 
-        response = requests.get(
+        status = get_json(
             f"{API}/generate/check/{request_id}",
             headers=HEADERS,
             timeout=30
         )
 
-        response.raise_for_status()
-
-        status = response.json()
-
         print(
-            "Queue position:",
-            status.get("queue_position", "?"),
-            "| Wait time:",
-            status.get("wait_time", "?"),
-            "| Finished:",
-            status.get("finished", 0)
+            "Queue position:", status.get("queue_position", "?"),
+            "| Wait time:", status.get("wait_time", "?"),
+            "| Finished:", status.get("finished", 0)
         )
 
         if status.get("faulted"):
@@ -193,94 +261,117 @@ def wait_for_generation(request_id):
             )
 
         if status.get("done"):
-            print("Image generation completed.")
+            print("Generation completed.")
             return
 
     raise TimeoutError(
-        "Image generation exceeded the 8-minute waiting limit"
+        "Image generation did not finish within 8 minutes"
     )
 
 
-# ==================================================
-# DOWNLOAD GENERATED IMAGE
-# ==================================================
+# ============================================================
+# DOWNLOAD AND VALIDATE IMAGE
+# ============================================================
 
 def download_image(request_id):
 
     print("Retrieving generated image...")
 
-    response = requests.get(
+    result = get_json(
         f"{API}/generate/status/{request_id}",
         headers=HEADERS,
         timeout=60
     )
 
-    response.raise_for_status()
-
-    result = response.json()
-
     generations = result.get("generations", [])
 
     if not generations:
+        raise RuntimeError("AI Horde returned no images")
+
+    generation = generations[0]
+
+    if generation.get("censored") is True:
         raise RuntimeError(
-            "AI Horde returned no generated images"
+            "AI Horde marked the result as censored. "
+            "Rejecting the placeholder."
         )
 
-    image_value = generations[0].get("img")
+    image_value = generation.get("img")
 
     if not image_value:
-        raise RuntimeError(
-            "Generated image data is missing"
-        )
+        raise RuntimeError("Generated image data is missing")
 
-    # Handle URL-based image responses.
+    # Some responses contain an image URL.
     if image_value.startswith(("http://", "https://")):
 
-        image_response = requests.get(
+        response = requests.get(
             image_value,
             timeout=120
         )
 
-        image_response.raise_for_status()
+        response.raise_for_status()
 
-        image_bytes = image_response.content
+        image_bytes = response.content
 
     else:
 
-        # Handle Base64 image responses.
+        # Other responses contain Base64 image data.
         if image_value.startswith("data:"):
-
             image_value = image_value.split(",", 1)[1]
 
-        image_bytes = base64.b64decode(image_value)
-
-    if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise RuntimeError(
-            "Returned file is not a valid PNG image. "
-            "The worker may have returned a censorship placeholder "
-            "or an unexpected response."
-        )
+        try:
+            image_bytes = base64.b64decode(
+                image_value,
+                validate=True
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "Could not decode AI Horde image data"
+            ) from exc
 
     if len(image_bytes) < 10000:
+        raise RuntimeError("Image response is unexpectedly small")
+
+    # Validate the real image format, then convert to PNG.
+    try:
+
+        with Image.open(BytesIO(image_bytes)) as image:
+
+            print("Original format:", image.format)
+            print("Original dimensions:", image.size)
+
+            image.verify()
+
+        with Image.open(BytesIO(image_bytes)) as image:
+
+            image = image.convert("RGB")
+
+            image.save(
+                OUTPUT_IMAGE,
+                format="PNG"
+            )
+
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+
         raise RuntimeError(
-            "Generated image is unexpectedly small"
-        )
+            "AI Horde returned data that is not a valid image"
+        ) from exc
 
-    OUTPUT_IMAGE.write_bytes(image_bytes)
+    print("------------------------------------------")
+    print("IMAGE GENERATION SUCCESS")
+    print("Saved:", OUTPUT_IMAGE)
+    print("Image size:", OUTPUT_IMAGE.stat().st_size, "bytes")
+    print("------------------------------------------")
 
-    print("Image downloaded successfully.")
-    print("Image path:", OUTPUT_IMAGE)
-    print("Image size:", len(image_bytes), "bytes")
 
-
-# ==================================================
+# ============================================================
 # MAIN
-# ==================================================
+# ============================================================
 
 def main():
 
     print("=" * 55)
-    print("TAMIL YOUTUBE - AI HORDE IMAGE TEST")
+    print("TAMIL YOUTUBE - SFW CINEMATIC IMAGE TEST")
     print("=" * 55)
 
     model_name = get_available_model()
@@ -291,9 +382,7 @@ def main():
 
     download_image(request_id)
 
-    print("=" * 55)
-    print("IMAGE GENERATION SUCCESS")
-    print("=" * 55)
+    print("TEST COMPLETED SUCCESSFULLY")
 
 
 if __name__ == "__main__":
