@@ -4,17 +4,27 @@ name: AI Horde - Cinematic Image Test
 on:
   workflow_dispatch:
 
+  push:
+    branches:
+      - cinematic-visual-upgrade
+    paths:
+      - "app/aihorde_test.py"
+      - ".github/workflows/aihorde-test.yml"
+
 permissions:
   contents: read
 
 jobs:
   generate-image:
+    name: Generate Photorealistic Test Image
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
-      - name: Checkout repository
+      - name: Checkout cinematic upgrade branch
         uses: actions/checkout@v4
+        with:
+          ref: cinematic-visual-upgrade
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -26,13 +36,27 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests
 
+      - name: Check API secret
+        env:
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+        run: |
+          if [ -z "$AI_HORDE_API_KEY" ]; then
+            echo "ERROR: AI_HORDE_API_KEY secret is missing."
+            exit 1
+          fi
+          echo "AI Horde API secret is configured."
+
       - name: Generate one cinematic image
         env:
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
           python app/aihorde_test.py
 
-      - name: Upload generated image
+      - name: Verify generated image
+        run: |
+          python -c "from pathlib import Path; p=Path('output/aihorde_test/cinematic_test.png'); assert p.exists(), 'Image missing'; assert p.stat().st_size > 10000, 'Image too small'; print('Image verified:', p.stat().st_size, 'bytes')"
+
+      - name: Upload generated image artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
