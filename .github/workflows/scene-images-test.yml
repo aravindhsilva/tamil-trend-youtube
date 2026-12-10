@@ -30,8 +30,22 @@ jobs:
         with:
           ref: cinematic-visual-upgrade
 
-      # Restore the 19 images from the previous failed run.
-      - name: Restore completed scene images
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Restore Phase 8 Tamil story.
+      - name: Restore Phase 8 story artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tamil-phase8-story
+          path: output/story
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 48130674142
+
+      # Restore the 19 completed images.
+      - name: Restore Phase 11 completed images
         uses: actions/download-artifact@v4
         with:
           name: tamil-cinematic-scene-images
@@ -39,10 +53,18 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: 48585766699
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Verify restored files
+        run: |
+          echo "Checking restored story..."
+          ls -lah output/story
+          test -f output/story/story.json
+
+          echo "Checking restored scene images..."
+          ls -lah output/scene_images
+          test -f output/scene_images/manifest.json
+          test -f output/scene_images/missing_scenes.json
+
+          echo "Restoration checks passed."
 
       - name: Install dependencies
         run: |
@@ -85,6 +107,14 @@ jobs:
           print("Images recorded:", len(manifest))
           assert len(manifest) == 20, "Expected exactly 20 images"
 
+          scene_numbers = {
+              int(item["scene_number"]) for item in manifest
+          }
+
+          assert scene_numbers == set(range(1, 21)), (
+              "Manifest must contain scenes 1 through 20"
+          )
+
           for item in manifest:
               image_path = folder / item["image_file"]
 
@@ -106,7 +136,7 @@ jobs:
           print("SUCCESS: All 20 scene images verified.")
           PY
 
-      - name: Upload cinematic scene images
+      - name: Upload completed cinematic scene images
         if: always()
         uses: actions/upload-artifact@v4
         with:
