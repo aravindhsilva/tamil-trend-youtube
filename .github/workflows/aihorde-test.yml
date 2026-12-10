@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   generate-image:
-    name: Generate Photorealistic Test Image
+    name: Generate SFW Cinematic Image
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -34,9 +34,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests
+          python -m pip install requests Pillow
 
-      - name: Check API secret
+      - name: Verify installed dependencies
+        run: |
+          python -c "import requests; import PIL; print('Requests:', requests.__version__); print('Pillow:', PIL.__version__); print('Dependencies OK')"
+
+      - name: Verify API secret
         env:
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
@@ -46,7 +50,7 @@ jobs:
           fi
           echo "AI Horde API secret is configured."
 
-      - name: Generate one cinematic image
+      - name: Generate cinematic image
         env:
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
@@ -54,9 +58,9 @@ jobs:
 
       - name: Verify generated image
         run: |
-          python -c "from pathlib import Path; p=Path('output/aihorde_test/cinematic_test.png'); assert p.exists(), 'Image missing'; assert p.stat().st_size > 10000, 'Image too small'; print('Image verified:', p.stat().st_size, 'bytes')"
+          python -c "from pathlib import Path; from PIL import Image; p=Path('output/aihorde_test/cinematic_test.png'); assert p.exists(), 'Image missing'; im=Image.open(p); im.verify(); print('Verified image:', p, 'Size:', p.stat().st_size, 'bytes')"
 
-      - name: Upload generated image artifact
+      - name: Upload generated image
         if: success()
         uses: actions/upload-artifact@v4
         with:
