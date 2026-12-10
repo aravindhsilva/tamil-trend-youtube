@@ -9,6 +9,7 @@ on:
       - cinematic-visual-upgrade
     paths:
       - "app/scene_images.py"
+      - "app/story_test.py"
       - ".github/workflows/scene-images-test.yml"
 
 permissions:
@@ -40,15 +41,50 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install requests Pillow
 
-      - name: Verify AI Horde secret
+      - name: Verify required API secrets
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "ERROR: GEMINI_API_KEY secret is missing."
+            exit 1
+          fi
+
           if [ -z "$AI_HORDE_API_KEY" ]; then
             echo "ERROR: AI_HORDE_API_KEY secret is missing."
             exit 1
           fi
-          echo "AI Horde API secret is configured."
+
+          echo "Both API secrets are configured."
+
+      - name: Generate original Tamil story
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python app/story_test.py
+
+      - name: Verify story file
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("output/story/story.json")
+
+          assert path.exists(), "Story JSON was not generated."
+
+          story = json.loads(path.read_text(encoding="utf-8"))
+
+          assert len(story.get("scenes", [])) == 20, (
+              "Expected exactly 20 story scenes."
+          )
+
+          print("Story:", story.get("title"))
+          print("Characters:", len(story.get("characters", [])))
+          print("Scenes:", len(story["scenes"]))
+          print("Story verification successful.")
+          PY
 
       - name: Generate cinematic scene images
         env:
@@ -64,8 +100,12 @@ jobs:
           from PIL import Image
 
           root = Path("output/scene_images")
+          manifest_path = root / "manifest.json"
+
+          assert manifest_path.exists(), "Image manifest missing."
+
           manifest = json.loads(
-              (root / "manifest.json").read_text(encoding="utf-8")
+              manifest_path.read_text(encoding="utf-8")
           )
 
           assert len(manifest) == 20, (
@@ -89,12 +129,13 @@ jobs:
           print("SUCCESS: All 20 images verified.")
           PY
 
-      - name: Upload cinematic images
+      - name: Upload story and cinematic images
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tamil-cinematic-scene-images
           path: |
+            output/story/
             output/scene_images/
           if-no-files-found: warn
           retention-days: 7
