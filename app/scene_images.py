@@ -32,7 +32,10 @@ OUTPUT_HEIGHT = 720
 
 STEPS = 25
 POLL_INTERVAL = 5
-GENERATION_TIMEOUT = 720
+
+# Increased from 12 to 25 minutes
+GENERATION_TIMEOUT = 1500
+
 MAX_ATTEMPTS = 2
 
 NEGATIVE_PROMPT = (
@@ -75,12 +78,14 @@ def load_story():
 
 def choose_model():
     log("Checking active AI Horde workers...")
+
     active = get_json(
         f"{API}/status/models?type=image",
         HEADERS
     )
 
     log("Loading official model safety metadata...")
+
     catalogue = get_json(MODEL_API)
 
     candidates = []
@@ -125,7 +130,11 @@ def choose_model():
     ]
 
     pool = preferred or candidates
-    selected = max(pool, key=lambda item: item["workers"])
+
+    selected = max(
+        pool,
+        key=lambda item: item["workers"]
+    )
 
     log(f"Selected model: {selected['name']}")
     log(f"Model baseline: {selected['baseline']}")
@@ -238,6 +247,11 @@ def submit_generation(model_name, prompt):
 def wait_for_generation(request_id):
     deadline = time.time() + GENERATION_TIMEOUT
 
+    log(
+        f"Waiting up to {GENERATION_TIMEOUT // 60} minutes "
+        "for AI Horde generation..."
+    )
+
     while time.time() < deadline:
         time.sleep(POLL_INTERVAL)
 
@@ -262,7 +276,7 @@ def wait_for_generation(request_id):
             return
 
     raise TimeoutError(
-        "AI Horde generation exceeded 12 minutes."
+        "AI Horde generation exceeded 25 minutes."
     )
 
 
@@ -389,7 +403,9 @@ def load_existing_manifest():
 
     try:
         with open(MANIFEST_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+
+        return data if isinstance(data, list) else []
 
     except (
         OSError,
@@ -424,6 +440,25 @@ def save_reports(manifest, missing):
         )
 
 
+def is_valid_image(image_path):
+    if not image_path.exists():
+        return False
+
+    try:
+        with Image.open(image_path) as image:
+            image.verify()
+
+        with Image.open(image_path) as image:
+            return image.size == (OUTPUT_WIDTH, OUTPUT_HEIGHT)
+
+    except (
+        OSError,
+        UnidentifiedImageError,
+        ValueError
+    ):
+        return False
+
+
 def main():
     if not API_KEY:
         raise RuntimeError(
@@ -450,11 +485,16 @@ def main():
 
     manifest = load_existing_manifest()
 
-    completed = {
-        int(item["scene_number"]): item
-        for item in manifest
-        if "scene_number" in item
-    }
+    completed = {}
+
+    for item in manifest:
+        if not isinstance(item, dict):
+            continue
+
+        if "scene_number" not in item:
+            continue
+
+        completed[int(item["scene_number"])] = item
 
     missing = []
 
@@ -472,29 +512,29 @@ def main():
             f"{safe_filename(title)}.jpg"
         )
 
-        output_path = OUTPUT_DIR / filename
+        existing = completed.get(number)
+
+        # Prefer the actual filename recorded in the manifest.
+        if existing and existing.get("image_file"):
+            existing_path = (
+                OUTPUT_DIR / existing["image_file"]
+            )
+        else:
+            existing_path = OUTPUT_DIR / filename
 
         log("-" * 60)
         log(
             f"Processing scene {number}/{len(scenes)}: {title}"
         )
 
-        existing = completed.get(number)
+        if existing and is_valid_image(existing_path):
+            log(
+                f"Valid existing image found. Skipping: "
+                f"{existing_path.name}"
+            )
+            continue
 
-        if existing and output_path.exists():
-            try:
-                with Image.open(output_path) as image:
-                    image.verify()
-
-                log(
-                    "Valid existing image found. Skipping."
-                )
-                continue
-
-            except Exception:
-                log(
-                    "Existing image invalid. Regenerating."
-                )
+        log("Image missing or invalid. Starting generation.")
 
         prompt = build_prompt(
             scene,
@@ -520,7 +560,7 @@ def main():
 
                 download_image(
                     request_id,
-                    output_path
+                    OUTPUT_DIR / filename
                 )
 
                 success = True
@@ -534,6 +574,7 @@ def main():
                 )
 
                 if attempt < MAX_ATTEMPTS:
+                    log("Waiting 10 seconds before retry...")
                     time.sleep(10)
 
         if success:
