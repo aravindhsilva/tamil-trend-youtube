@@ -1,5 +1,5 @@
 
-name: Phase 11 - AI Horde Cinematic Scene Images
+name: Phase 11 - AI Horde Scene Images
 
 on:
   workflow_dispatch:
@@ -8,12 +8,12 @@ on:
     branches:
       - cinematic-visual-upgrade
     paths:
-      - "app/scene_images.py"
-      - "app/story_test.py"
-      - ".github/workflows/scene-images-test.yml"
+      - app/scene_images.py
+      - .github/workflows/scene-images-test.yml
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: cinematic-scene-images
@@ -21,15 +21,23 @@ concurrency:
 
 jobs:
   generate-images:
-    name: Generate 20 Cinematic Scene Images
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
     steps:
-      - name: Checkout cinematic upgrade branch
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: cinematic-visual-upgrade
+
+      # Restore the 19 images from the previous failed run.
+      - name: Restore completed scene images
+        uses: actions/download-artifact@v4
+        with:
+          name: tamil-cinematic-scene-images
+          path: output/scene_images
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 48585766699
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -39,103 +47,70 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install requests Pillow
+          pip install requests Pillow
 
-      - name: Verify required API secrets
+      - name: Verify AI Horde API key
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "ERROR: GEMINI_API_KEY secret is missing."
-            exit 1
-          fi
-
           if [ -z "$AI_HORDE_API_KEY" ]; then
-            echo "ERROR: AI_HORDE_API_KEY secret is missing."
+            echo "AI_HORDE_API_KEY secret is missing."
             exit 1
           fi
+          echo "AI Horde API key is configured."
 
-          echo "Both API secrets are configured."
-
-      - name: Generate original Tamil story
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python app/story_test.py
-
-      - name: Verify story file
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          path = Path("output/story/story.json")
-
-          assert path.exists(), "Story JSON was not generated."
-
-          story = json.loads(path.read_text(encoding="utf-8"))
-
-          assert len(story.get("scenes", [])) == 20, (
-              "Expected exactly 20 story scenes."
-          )
-
-          print("Story:", story.get("title"))
-          print("Characters:", len(story.get("characters", [])))
-          print("Scenes:", len(story["scenes"]))
-          print("Story verification successful.")
-          PY
-
-      - name: Generate cinematic scene images
+      - name: Generate missing scene images
         env:
           AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
           python app/scene_images.py
 
-      - name: Verify 20 generated images
+      - name: Verify all 20 scene images
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           from PIL import Image
 
-          root = Path("output/scene_images")
-          manifest_path = root / "manifest.json"
+          folder = Path("output/scene_images")
+          manifest_file = folder / "manifest.json"
 
-          assert manifest_path.exists(), "Image manifest missing."
+          if not manifest_file.exists():
+              raise RuntimeError("manifest.json is missing")
 
           manifest = json.loads(
-              manifest_path.read_text(encoding="utf-8")
+              manifest_file.read_text(encoding="utf-8")
           )
 
-          assert len(manifest) == 20, (
-              f"Expected 20 images, found {len(manifest)}"
-          )
+          print("Images recorded:", len(manifest))
+          assert len(manifest) == 20, "Expected exactly 20 images"
 
           for item in manifest:
-              path = root / item["image_file"]
-              assert path.exists(), f"Missing image: {path}"
+              image_path = folder / item["image_file"]
 
-              with Image.open(path) as image:
-                  image.verify()
-
-              with Image.open(path) as image:
-                  assert image.size == (1280, 720), (
-                      f"Unexpected dimensions: {path} {image.size}"
+              if not image_path.exists():
+                  raise RuntimeError(
+                      f"Missing image: {image_path}"
                   )
 
-              print("Verified:", path)
+              with Image.open(image_path) as img:
+                  img.verify()
 
-          print("SUCCESS: All 20 images verified.")
+              with Image.open(image_path) as img:
+                  assert img.size == (1280, 720), (
+                      f"Incorrect dimensions: {image_path}"
+                  )
+
+              print("Verified:", image_path.name)
+
+          print("SUCCESS: All 20 scene images verified.")
           PY
 
-      - name: Upload story and cinematic images
+      - name: Upload cinematic scene images
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tamil-cinematic-scene-images
-          path: |
-            output/story/
-            output/scene_images/
+          path: output/scene_images/
           if-no-files-found: warn
           retention-days: 7
