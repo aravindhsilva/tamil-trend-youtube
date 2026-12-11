@@ -93,7 +93,7 @@ def create_video(scene, scene_number):
     payload = {
         "model": MODEL,
         "prompt": prompt,
-        "mode": "img2video",
+        "mode": "keyframe",
         "first_frame": image_b64,
         "seconds": "5",
         "size": "720P",
