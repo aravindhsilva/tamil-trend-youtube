@@ -97,7 +97,6 @@ def create_video(scene, scene_number):
         "first_frame": image_b64,
         "seconds": "5",
         "size": "720P",
-        "aspect_ratio": "16:9",
         "n": 1,
     }
 
