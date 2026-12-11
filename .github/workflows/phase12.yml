@@ -1,0 +1,59 @@
+name: Phase 12 - Agnes API Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-agnes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check Agnes API connection
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import requests
+
+          key = os.environ.get("AGNES_API_KEY", "").strip()
+
+          if not key:
+              print("ERROR: AGNES_API_KEY secret is missing.")
+              sys.exit(1)
+
+          response = requests.get(
+              "https://apihub.agnes-ai.com/v1/models",
+              headers={"Authorization": f"Bearer {key}"},
+              timeout=45
+          )
+
+          print("HTTP status:", response.status_code)
+
+          if response.status_code != 200:
+              print("API connection failed.")
+              print("Response:", response.text[:500])
+              sys.exit(1)
+
+          data = response.json()
+          models = data.get("data", [])
+
+          matches = [
+              model.get("id", "")
+              for model in models
+              if "agnes-video-2.5-flash" in model.get("id", "")
+          ]
+
+          if matches:
+              print("SUCCESS: Agnes API key accepted.")
+              print("Free video model:", matches[0])
+          else:
+              print("API connected, but the expected free video model was not listed.")
+              print("Check the model availability in your Agnes account.")
+              sys.exit(1)
+          PY
