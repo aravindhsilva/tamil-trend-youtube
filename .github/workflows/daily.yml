@@ -3,6 +3,13 @@ name: Maayathirai Daily Public Production
 
 on:
   workflow_dispatch:
+    inputs:
+      approve_publication:
+        description: "Approve this public YouTube publishing run"
+        required: true
+        type: boolean
+        default: false
+
   schedule:
     - cron: "30 0 * * *"
 
@@ -23,6 +30,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
+
+      - name: Require explicit publishing authorization
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_APPROVAL: ${{ inputs.approve_publication }}
+          AUTO_PUBLISH_ENABLED: ${{ vars.MAAYATHIRAI_AUTO_PUBLISH }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$MANUAL_APPROVAL" != "true" ]; then
+              echo "Public publishing requires explicit manual approval."
+              exit 1
+            fi
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            if [ "$AUTO_PUBLISH_ENABLED" != "true" ]; then
+              echo "Automatic publishing is not enabled yet."
+              exit 1
+            fi
+          fi
+
+          echo "Publishing authorization verified."
 
       - name: Verify publishing history
         run: |
