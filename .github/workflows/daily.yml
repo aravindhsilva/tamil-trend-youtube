@@ -1,4 +1,4 @@
-
+```yaml
 name: Maayathirai Daily Public Production
 
 on:
@@ -190,3 +190,4 @@ jobs:
           git add data/published_videos.json
           git commit -m "Record Maayathirai public video upload"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+```
