@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 import os
 import sys
@@ -9,10 +10,19 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
 EXPECTED_CHANNEL_ID = "UCB2NefdLfgoOWmjB96P2U3A"
 
-VIDEO_PATH = Path("output/phase9/tamil_fantasy_movie.mp4")
+VIDEO_PATH = Path("output/phase13/tamil_cinematic_test.mp4")
 STORY_PATH = Path("output/story/story.json")
+TOKEN_PATH = Path("output/phase13/youtube_oauth_token.json")
+THUMBNAIL_PATH = Path("output/phase13/maayathirai_thumbnail.jpg")
+
+HISTORY_PATH = Path("data/published_videos.json")
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -21,41 +31,165 @@ SCOPES = [
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
+CHANNEL_NAME = "மாயத்திரை"
+CHANNEL_HANDLE = "MaayathiraiTamil"
+
+
+# ============================================================
+# STORY AND HISTORY
+# ============================================================
 
 def load_story():
-    if STORY_PATH.exists():
-        with STORY_PATH.open("r", encoding="utf-8") as file:
-            return json.load(file)
-    return {}
-
-
-def authenticate():
-    required = [
-        "YOUTUBE_CLIENT_ID",
-        "YOUTUBE_CLIENT_SECRET",
-        "YOUTUBE_REFRESH_TOKEN",
-    ]
-
-    missing = [name for name in required if not os.environ.get(name)]
-
-    if missing:
-        raise RuntimeError(
-            "Missing GitHub secrets: " + ", ".join(missing)
+    if not STORY_PATH.is_file():
+        raise FileNotFoundError(
+            f"Story file not found: {STORY_PATH}"
         )
 
-    credentials = Credentials(
-        token=None,
-        refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"],
-        token_uri=TOKEN_URI,
-        client_id=os.environ["YOUTUBE_CLIENT_ID"],
-        client_secret=os.environ["YOUTUBE_CLIENT_SECRET"],
-        scopes=SCOPES,
+    with STORY_PATH.open("r", encoding="utf-8") as file:
+        story = json.load(file)
+
+    if not isinstance(story, dict):
+        raise ValueError("Story must be a JSON object.")
+
+    if not isinstance(story.get("title"), str):
+        raise ValueError("Story title is missing.")
+
+    if not story["title"].strip():
+        raise ValueError("Story title is empty.")
+
+    if not isinstance(story.get("scenes"), list):
+        raise ValueError("Story scenes are missing.")
+
+    if len(story["scenes"]) != 20:
+        raise ValueError(
+            f"Expected 20 scenes, got {len(story['scenes'])}."
+        )
+
+    return story
+
+
+def calculate_story_fingerprint(story):
+    canonical = json.dumps(
+        story,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
 
-    credentials.refresh(Request())
+    return hashlib.sha256(
+        canonical.encode("utf-8")
+    ).hexdigest()
+
+
+def load_history():
+    HISTORY_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    if not HISTORY_PATH.exists():
+        return []
+
+    with HISTORY_PATH.open("r", encoding="utf-8") as file:
+        history = json.load(file)
+
+    if not isinstance(history, list):
+        raise ValueError(
+            "Publishing history must be a JSON array."
+        )
+
+    return history
+
+
+def save_history(history):
+    HISTORY_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    temporary_path = HISTORY_PATH.with_suffix(".tmp")
+
+    temporary_path.write_text(
+        json.dumps(
+            history,
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    temporary_path.replace(HISTORY_PATH)
+
+
+def check_duplicate(fingerprint, history):
+    for entry in history:
+        if entry.get("story_fingerprint") == fingerprint:
+            raise RuntimeError(
+                "DUPLICATE PROTECTION: This story already has "
+                "a publishing record. Upload blocked."
+            )
+
+
+# ============================================================
+# YOUTUBE AUTHENTICATION
+# ============================================================
+
+def authenticate():
+    client_id = os.getenv("YOUTUBE_CLIENT_ID")
+    client_secret = os.getenv("YOUTUBE_CLIENT_SECRET")
+    refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN")
+
+    github_credentials = [
+        client_id,
+        client_secret,
+        refresh_token,
+    ]
+
+    if any(github_credentials) and not all(github_credentials):
+        raise RuntimeError(
+            "Incomplete GitHub YouTube credentials. "
+            "Configure all three YOUTUBE_* secrets."
+        )
+
+    if all(github_credentials):
+        print("Using GitHub Actions YouTube credentials.")
+
+        credentials = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            token_uri=TOKEN_URI,
+            client_id=client_id,
+            client_secret=client_secret,
+            scopes=SCOPES,
+        )
+
+        credentials.refresh(Request())
+
+    else:
+        print("Using local YouTube OAuth token.")
+
+        if not TOKEN_PATH.is_file():
+            raise FileNotFoundError(
+                f"OAuth token not found: {TOKEN_PATH}"
+            )
+
+        credentials = Credentials.from_authorized_user_file(
+            str(TOKEN_PATH),
+            scopes=SCOPES,
+        )
+
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
+
+            TOKEN_PATH.write_text(
+                credentials.to_json(),
+                encoding="utf-8",
+            )
 
     if not credentials.valid:
-        raise RuntimeError("YouTube authorization refresh failed.")
+        raise RuntimeError(
+            "YouTube authorization is invalid."
+        )
 
     youtube = build(
         "youtube",
@@ -87,8 +221,7 @@ def authenticate():
 
         raise RuntimeError(
             "CHANNEL VERIFICATION FAILED. "
-            "Upload cancelled. Expected மாயத்திரை channel ID "
-            f"{EXPECTED_CHANNEL_ID}. "
+            f"Expected: {EXPECTED_CHANNEL_ID}. "
             f"Authenticated channels: {found}"
         )
 
@@ -99,6 +232,99 @@ def authenticate():
     return youtube
 
 
+# ============================================================
+# VIDEO METADATA
+# ============================================================
+
+def build_video_metadata(story):
+    story_title = story["title"].strip()
+
+    title = (
+        f"{story_title} | தமிழ் Fantasy Adventure | {CHANNEL_NAME}"
+    )
+
+    # YouTube video title limit
+    title = title[:100]
+
+    story_description = str(
+        story.get("description", "")
+    ).strip()
+
+    description = f"""🌙 {CHANNEL_NAME} வழங்கும் – {story_title}
+
+{story_description}
+
+✨ 20 காட்சிகள் கொண்ட தமிழ் Fantasy Adventure.
+🎬 ஒவ்வொரு கதையும் தனித்துவமான கற்பனை உலகம்.
+🎧 தமிழ் கதை சொல்லல் மற்றும் ஒலியமைப்பு.
+
+இந்தக் கதையை ரசித்தால் Like செய்யுங்கள், உங்கள் நண்பர்களுடன் Share செய்யுங்கள், மேலும் இதுபோன்ற கதைகளுக்காக {CHANNEL_NAME} ({CHANNEL_HANDLE}) சேனலை Subscribe செய்யுங்கள்!
+
+🔔 புதிய கதைகளைத் தவறவிடாமல் இருக்க Bell Icon அழுத்துங்கள்.
+
+{CHANNEL_NAME} – கற்பனைக்கு உயிர் கொடுக்கும் உலகம்!
+
+#மாயத்திரை #TamilFantasy #TamilStories #FantasyAdventure #TamilAIStories #TamilCinema
+"""
+
+    tags = [
+        "Maayathirai",
+        "MaayathiraiTamil",
+        "Tamil fantasy",
+        "Tamil fantasy story",
+        "Tamil adventure story",
+        "Tamil AI story",
+        "Tamil storytelling",
+        "Tamil cinematic story",
+        "Tamil mystery story",
+        "fantasy adventure Tamil",
+        "Tamil movie story",
+    ]
+
+    return title, description, tags
+
+
+# ============================================================
+# THUMBNAIL UPLOAD
+# ============================================================
+
+def upload_thumbnail(youtube, video_id):
+    if not THUMBNAIL_PATH.is_file():
+        print(
+            "WARNING: Thumbnail not found. "
+            "Video upload is still successful."
+        )
+        return False
+
+    try:
+        thumbnail_media = MediaFileUpload(
+            str(THUMBNAIL_PATH),
+            mimetype="image/jpeg",
+        )
+
+        youtube.thumbnails().set(
+            videoId=video_id,
+            media_body=thumbnail_media,
+        ).execute()
+
+        print("CUSTOM THUMBNAIL UPLOAD SUCCESSFUL")
+        return True
+
+    except Exception as error:
+        print(
+            "WARNING: Thumbnail upload failed:",
+            str(error),
+        )
+        print(
+            "The video itself has already been uploaded."
+        )
+        return False
+
+
+# ============================================================
+# VIDEO UPLOAD
+# ============================================================
+
 def upload_video():
     if not VIDEO_PATH.is_file():
         raise FileNotFoundError(
@@ -107,35 +333,44 @@ def upload_video():
 
     story = load_story()
 
-    title = (
-        story.get("title")
-        or story.get("story_title")
-        or "Tamil Fantasy Mystery Story"
-    )
-    title = str(title)[:100]
+    fingerprint = calculate_story_fingerprint(story)
 
-    description = (
-        story.get("description")
-        or "An original Tamil fantasy and mystery story.\n\n"
-           "Created with AI-assisted storytelling, narration and visuals."
-    )
-    description = str(description)[:4900]
+    history = load_history()
 
-    tags = [
-        "Tamil Stories",
-        "Tamil Fantasy",
-        "Tamil Mystery",
-        "Tamil AI Stories",
-        "Fantasy Story",
-        "Tamil Cinema",
-    ]
+    check_duplicate(fingerprint, history)
+
+    title, description, tags = build_video_metadata(story)
+
+    privacy = os.getenv(
+        "YOUTUBE_PRIVACY",
+        "unlisted",
+    ).lower()
+
+    if privacy not in {"private", "unlisted", "public"}:
+        raise ValueError(
+            f"Invalid YouTube privacy setting: {privacy}"
+        )
+
+    print("Story:", story["title"])
+    print("Privacy:", privacy.upper())
+    print("Authenticating YouTube channel...")
 
     youtube = authenticate()
 
-    privacy = os.getenv("YOUTUBE_PRIVACY", "unlisted").lower()
+    # Save a pending record before starting the upload.
+    # A retry will be blocked if the upload outcome is uncertain.
+    history_entry = {
+        "story_fingerprint": fingerprint,
+        "story_title": story["title"],
+        "video_id": None,
+        "status": "pending",
+        "privacy": privacy,
+    }
 
-    if privacy not in {"private", "unlisted", "public"}:
-        raise ValueError(f"Invalid YouTube privacy setting: {privacy}")
+    history.append(history_entry)
+    save_history(history)
+
+    print("Publishing history reservation saved.")
 
     request_body = {
         "snippet": {
@@ -149,6 +384,7 @@ def upload_video():
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True,
         },
     }
 
@@ -177,20 +413,45 @@ def upload_video():
                 f"{int(status.progress() * 100)}%"
             )
 
-    video_id = response["id"]
+    video_id = response.get("id")
 
-    print("YOUTUBE UPLOAD SUCCESSFUL")
+    if not video_id:
+        raise RuntimeError(
+            "YouTube did not return a video ID. "
+            "Publishing history remains pending."
+        )
+
+    # Record video ID immediately after successful upload.
+    history_entry["video_id"] = video_id
+    history_entry["status"] = "uploaded"
+
+    save_history(history)
+
+    print("YOUTUBE VIDEO UPLOAD SUCCESSFUL")
     print("Video ID:", video_id)
-    print(
-        "Video URL:",
-        f"https://www.youtube.com/watch?v={video_id}",
+
+    video_url = (
+        f"https://www.youtube.com/watch?v={video_id}"
     )
+
+    print("Video URL:", video_url)
     print("Privacy:", privacy.upper())
 
+    # Thumbnail errors must never cause another video upload.
+    upload_thumbnail(youtube, video_id)
+
+    print("YOUTUBE PUBLISHING PROCESS COMPLETED")
+    print("Video URL:", video_url)
+
+
+# ============================================================
+# MAIN
+# ============================================================
 
 if __name__ == "__main__":
     try:
         upload_video()
+
     except Exception as error:
         print("YOUTUBE UPLOAD FAILED:", str(error))
         sys.exit(1)
