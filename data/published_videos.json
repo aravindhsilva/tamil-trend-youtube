@@ -12,5 +12,12 @@
     "video_id": null,
     "status": "abandoned",
     "privacy": "public"
+  },
+  {
+    "story_fingerprint": "bc4e5ae2bc45df1df2ed28bbe9faba92191858e9004094216de93603c3382bef",
+    "story_title": "மாயக்கதிர்",
+    "video_id": null,
+    "status": "pending",
+    "privacy": "public"
   }
 ]
