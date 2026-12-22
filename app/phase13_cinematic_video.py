@@ -294,7 +294,7 @@ def burn_subtitles_into_video():
     subtitle_path = SUBTITLE_FILE.resolve().as_posix().replace(":", r"\:")
     subtitle_filter = (
         f"subtitles=filename='{subtitle_path}':charenc=UTF-8:"
-        "force_style='FontName=Nirmala,Alignment=2,Outline=1,Shadow=0'"
+        "force_style='FontName=Noto Sans Tamil,Alignment=2,Outline=1,Shadow=0'"
     )
 
     command = [
