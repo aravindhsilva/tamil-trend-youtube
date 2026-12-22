@@ -1,0 +1,28 @@
+
+name: Tamil Font Verification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify-tamil-font:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install FFmpeg and Tamil fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo fc-cache -f -v
+
+      - name: Verify Noto Sans Tamil
+        run: |
+          echo "Checking installed Tamil fonts..."
+          fc-list :lang=ta family
+          fc-list : family | grep -i "Noto Sans Tamil"
+          echo "Tamil font verification successful!"
+
+      - name: Verify FFmpeg subtitle support
+        run: |
+          ffmpeg -filters | grep subtitles
+          ffmpeg -version
