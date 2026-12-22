@@ -170,10 +170,10 @@ def build_character_context(story):
 
 def build_prompt(scene, story, character_context):
     visual = str(
-       scene.get("visual_prompt_english")
-or scene.get("visual_prompt")
-or scene.get("image_prompt")
-or scene.get("description")
+        scene.get("visual_prompt_english")
+        or scene.get("visual_prompt")
+        or scene.get("image_prompt")
+        or scene.get("description")
         or ""
     ).strip()
 
@@ -187,8 +187,8 @@ or scene.get("description")
 
     character_instruction = (
         "Character continuity: " + " ".join(scene_characters)
-        if scene_characters else
-        "No unnecessary prominent characters."
+        if scene_characters
+        else "No unnecessary prominent characters."
     )
 
     scene_number = int(scene.get("scene_number", 0) or 0)
@@ -212,34 +212,40 @@ or scene.get("description")
             "No CGI appearance, cartoon, anime, illustration, text, "
             "watermark or logo. One coherent cinematic frame."
         )
-        return prompt[:2000]
+    else:
+        prompt = (
+            "Photorealistic live-action South Indian fantasy feature film still, "
+            "not CGI, not a 3D render, not an illustration. Real human actors with "
+            "natural skin texture, believable anatomy, practical detailed costumes, "
+            "authentic Western Ghats and Dravidian architecture where appropriate. "
+            "Professional big-budget Indian cinema cinematography, anamorphic lens, "
+            "cinematic 16:9 wide composition, physically realistic lighting, "
+            "atmospheric depth, subtle volumetric light, natural shadows, "
+            "high dynamic range, sharp subject detail and filmic colour grading. "
+            "Keep the visual event described below as the main subject; do not "
+            "replace it with a generic fantasy portrait. "
+            f"Movie: {title}. Scene: {visual}. "
+            f"{character_instruction} "
+            "When Kavin or Meera appears, preserve the same facial identity, age, "
+            "hair, complexion, body proportions and established costume across scenes. "
+            "Kavin's established look: 28-year-old South Indian man, wavy messy black "
+            "hair, light beard/stubble, vintage weathered brown canvas jacket over "
+            "charcoal henley, leather wrist strap and rugged trekking boots. "
+            "Meera's established look: 26-year-old South Indian woman, warm dusky "
+            "complexion, expressive dark eyes, dark hair in a practical loose bun "
+            "with carved wooden hairpin, olive-green linen kurta, silver hoop earrings "
+            "and weathered leather field bag. No costume changes unless explicitly "
+            "required by the scene. "
+            "No cartoon, anime, painting, illustration, plastic skin, text, watermark "
+            "or logo. Create one coherent live-action cinematic frame."
+        )
 
-    return (
-        "Photorealistic live-action South Indian fantasy feature film still, "
-        "not CGI, not a 3D render, not an illustration. Real human actors with "
-        "natural skin texture, believable anatomy, practical detailed costumes, "
-        "authentic Western Ghats and Dravidian architecture where appropriate. "
-        "Professional big-budget Indian cinema cinematography, anamorphic lens, "
-        "cinematic 16:9 wide composition, physically realistic lighting, "
-        "atmospheric depth, subtle volumetric light, natural shadows, "
-        "high dynamic range, sharp subject detail and filmic colour grading. "
-        "Keep the visual event described below as the main subject; do not "
-        "replace it with a generic fantasy portrait. "
-        f"Movie: {title}. Scene: {visual}. "
-        f"{character_instruction} "
-        "When Kavin or Meera appears, preserve the same facial identity, age, "
-        "hair, complexion, body proportions and established costume across scenes. "
-        "Kavin's established look: 28-year-old South Indian man, wavy messy black "
-        "hair, light beard/stubble, vintage weathered brown canvas jacket over "
-        "charcoal henley, leather wrist strap and rugged trekking boots. "
-        "Meera's established look: 26-year-old South Indian woman, warm dusky "
-        "complexion, expressive dark eyes, dark hair in a practical loose bun "
-        "with carved wooden hairpin, olive-green linen kurta, silver hoop earrings "
-        "and weathered leather field bag. No costume changes unless explicitly "
-        "required by the scene. "
-        "No cartoon, anime, painting, illustration, plastic skin, text, watermark "
-        "or logo. Create one coherent live-action cinematic frame."
-    )
+    # Cloudflare FLUX.1 Schnell accepts prompts up to 2048 characters.
+    # Keep a safety margin for reliable requests.
+    if len(prompt) > 2000:
+        prompt = prompt[:1999].rsplit(" ", 1)[0].rstrip() + "."
+
+    return prompt
 
 
 # ---------------------------------------------------------------------
