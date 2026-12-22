@@ -1,0 +1,51 @@
+
+name: Phase 12 - Agnes Cinematic Video Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  generate-test-videos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout cinematic video test code
+        uses: actions/checkout@v4
+        with:
+          ref: cinematic-visual-upgrade
+
+      - name: Download Phase 11 story and scene images
+        uses: actions/download-artifact@v4
+        with:
+          name: tamil-cinematic-scene-images
+          path: output
+          repository: aravindhsilva/tamil-trend-youtube
+          run-id: 48647486828
+          github-token: ${{ github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: python -m pip install requests
+
+      - name: Generate two Agnes cinematic video scenes
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: python app/phase12_video_test.py
+
+      - name: Upload generated video test clips
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamil-phase12-video-test
+          path: output/phase12/scenes/
+          if-no-files-found: warn
+          retention-days: 7
