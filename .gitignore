@@ -1,8 +1,10 @@
-.env
+﻿.env
 *.json
 !data/used_topics.json
+!data/published_videos.json
 client_secret*.json
 token*.json
 output/
 work/
 __pycache__/
+.venv/

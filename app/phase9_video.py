@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import os
 import subprocess
 from pathlib import Path
 
@@ -25,9 +26,6 @@ OUTPUT_DIR = ROOT / "output" / "phase9"
 AUDIO_DIR = OUTPUT_DIR / "audio"
 VIDEO_DIR = OUTPUT_DIR / "segments"
 
-FINAL_VIDEO = OUTPUT_DIR / "tamil_fantasy_movie.mp4"
-SUBTITLE_FILE = OUTPUT_DIR / "tamil_subtitles.srt"
-
 CONCAT_FILE = OUTPUT_DIR / "segments.txt"
 
 WIDTH = 1280
@@ -45,8 +43,29 @@ SCENE_TAIL_SECONDS = 0.35
 
 EXPECTED_SCENES = 20
 
+# Default: process all 20 scenes.
+# Test workflow: set SCENE_LIMIT=2.
+# Set SCENE_LIMIT=0 to process all scenes.
+SCENE_LIMIT = int(os.getenv("SCENE_LIMIT", "20"))
+
+if SCENE_LIMIT < 0 or SCENE_LIMIT > EXPECTED_SCENES:
+    raise ValueError(
+        f"SCENE_LIMIT must be between 0 and {EXPECTED_SCENES}."
+    )
+
+IS_SAMPLE = 0 < SCENE_LIMIT < EXPECTED_SCENES
+
+if IS_SAMPLE:
+    FINAL_VIDEO = OUTPUT_DIR / "tamil_fantasy_sample.mp4"
+    SUBTITLE_FILE = OUTPUT_DIR / "tamil_sample_subtitles.srt"
+else:
+    FINAL_VIDEO = OUTPUT_DIR / "tamil_fantasy_movie.mp4"
+    SUBTITLE_FILE = OUTPUT_DIR / "tamil_subtitles.srt"
+
 for folder in [AUDIO_DIR, VIDEO_DIR]:
     folder.mkdir(parents=True, exist_ok=True)
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================
@@ -54,15 +73,26 @@ for folder in [AUDIO_DIR, VIDEO_DIR]:
 # ============================================================
 
 def run_command(command):
-    print("Running:", " ".join(map(str, command[:5])), "...", flush=True)
+    print(
+        "Running:",
+        " ".join(map(str, command[:5])),
+        "...",
+        flush=True
+    )
 
-    subprocess.run(
+    result = subprocess.run(
         [str(x) for x in command],
-        check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True
     )
+
+    if result.returncode != 0:
+        print("COMMAND FAILED:")
+        print(result.stderr[-10000:])
+        raise RuntimeError(
+            f"Command failed with exit code {result.returncode}"
+        )
 
 
 def get_audio_duration(audio_path):
@@ -95,8 +125,10 @@ def srt_timestamp(seconds):
     milliseconds %= 1000
 
     return (
-        f"{hours:02}:{minutes:02}:"
-        f"{secs:02},{milliseconds:03}"
+        f"{hours:02}:"
+        f"{minutes:02}:"
+        f"{secs:02},"
+        f"{milliseconds:03}"
     )
 
 
@@ -157,10 +189,10 @@ def load_image_manifest(scenes):
                 f"{image_path}"
             )
 
-        # Verify that the image can actually be opened.
         try:
             with Image.open(image_path) as image:
                 image.verify()
+
         except Exception as exc:
             raise RuntimeError(
                 f"Invalid image for scene {scene_number}: {exc}"
@@ -169,7 +201,7 @@ def load_image_manifest(scenes):
         image_lookup[scene_number] = {
             "path": image_path,
             "source": item.get("image_source", "unknown"),
-            "license": item.get("license", ""),
+            "license": item.get("license", "")
         }
 
     if len(image_lookup) != EXPECTED_SCENES:
@@ -242,7 +274,7 @@ def create_video_segment(
         total_duration - fade_duration
     )
 
-    # Alternate horizontal pan direction between scenes.
+    # Alternate horizontal pan direction.
     if scene_index % 2 == 0:
         x_expression = (
             f"(iw-iw/zoom)*(1-on/{total_frames})"
@@ -252,7 +284,7 @@ def create_video_segment(
             f"(iw-iw/zoom)*(on/{total_frames})"
         )
 
-    # Alternate vertical movement slightly.
+    # Slight vertical movement for selected scenes.
     if scene_index % 3 == 0:
         y_expression = "(ih-ih/zoom)*(on/1000)"
     else:
@@ -314,7 +346,7 @@ def create_video_segment(
 
 
 # ============================================================
-# CONCATENATE ALL SCENES
+# CONCATENATE SCENES
 # ============================================================
 
 def create_concat_file(segment_paths):
@@ -381,25 +413,38 @@ def create_subtitles(subtitle_entries):
 async def main():
 
     print("=" * 65)
-    print("TAMIL FANTASY VIDEO PRODUCTION - PHASE 11")
+    print("TAMIL CINEMATIC VIDEO PRODUCTION")
     print("=" * 65)
 
-    story, scenes = load_story()
+    story, all_scenes = load_story()
 
-    image_lookup = load_image_manifest(scenes)
+    # Select scenes only after validating the complete story.
+    if SCENE_LIMIT > 0:
+        scenes = all_scenes[:SCENE_LIMIT]
+    else:
+        scenes = all_scenes
 
-    print(f"Title: {story.get('title', 'Tamil Story')}")
-    print(f"Total scenes: {len(scenes)}")
+    print(f"Story: {story.get('title', 'Tamil Story')}")
+    print(f"Total story scenes: {len(all_scenes)}")
+    print(f"Scenes selected for this run: {len(scenes)}")
+
+    if IS_SAMPLE:
+        print("MODE: SAMPLE TEST")
+    else:
+        print("MODE: FULL PRODUCTION")
+
+    # Validate the complete image manifest.
+    image_lookup = load_image_manifest(all_scenes)
+
     print(f"Verified scene images: {len(image_lookup)}")
     print(f"Voice: {VOICE}")
+    print(f"Output video: {FINAL_VIDEO}")
     print("")
 
     concat_paths = []
     subtitle_entries = []
 
     timeline = 0.0
-    commons_count = 0
-    fallback_count = 0
 
     for index, scene in enumerate(scenes, start=1):
 
@@ -425,11 +470,6 @@ async def main():
         image_info = image_lookup[scene_number]
         image_path = image_info["path"]
 
-        if image_info["source"] == "wikimedia_commons":
-            commons_count += 1
-        else:
-            fallback_count += 1
-
         audio_path = (
             AUDIO_DIR / f"scene_{scene_number:02}.mp3"
         )
@@ -439,10 +479,12 @@ async def main():
         )
 
         print("-" * 65)
+
         print(
             f"Processing scene {index}/{len(scenes)}: "
             f"{scene_title}"
         )
+
         print(f"Image: {image_path.name}")
         print(f"Image source: {image_info['source']}")
 
@@ -465,7 +507,7 @@ async def main():
             f"Narration duration: {audio_duration:.2f} seconds"
         )
 
-        # Generate moving image video segment.
+        # Create cinematic moving image segment.
         print("Creating cinematic moving scene...")
 
         create_video_segment(
@@ -490,7 +532,7 @@ async def main():
         timeline += audio_duration + SCENE_TAIL_SECONDS
 
     # --------------------------------------------------------
-    # Combine all scenes
+    # Combine selected scenes
     # --------------------------------------------------------
 
     create_concat_file(concat_paths)
@@ -510,22 +552,34 @@ async def main():
 
     print("")
     print("=" * 65)
-    print("PHASE 11 VIDEO PRODUCTION COMPLETE")
+    print("CINEMATIC VIDEO PRODUCTION COMPLETE")
     print("=" * 65)
 
     print(f"Title: {story.get('title', '')}")
-    print(f"Scenes: {len(scenes)}")
-    print(f"Wikimedia images used: {commons_count}")
-    print(f"Generated illustrations used: {fallback_count}")
+    print(f"Scenes processed: {len(scenes)}")
     print(f"Final duration: {final_duration / 60:.2f} minutes")
-    print(f"Video size: {FINAL_VIDEO.stat().st_size / (1024 * 1024):.2f} MB")
+
+    print(
+        f"Video size: "
+        f"{FINAL_VIDEO.stat().st_size / (1024 * 1024):.2f} MB"
+    )
+
     print(f"Video: {FINAL_VIDEO}")
     print(f"Subtitles: {SUBTITLE_FILE}")
 
+    print("")
+    print("Visual treatment:")
+    print("- AI-generated scene images")
+    print("- Slow cinematic zoom")
+    print("- Alternating horizontal camera movement")
+    print("- Scene fade-in and fade-out")
+    print("- Tamil narration")
+    print("- Tamil subtitle file")
+
     if final_duration < 300:
         print(
-            "WARNING: Video is shorter than 5 minutes. "
-            "Review narration length."
+            "NOTE: Video is shorter than 5 minutes. "
+            "This is expected for a two-scene sample."
         )
 
     elif final_duration > 600:

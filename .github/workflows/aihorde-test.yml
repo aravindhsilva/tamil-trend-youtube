@@ -1,0 +1,70 @@
+
+name: AI Horde - Cinematic Image Test
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - cinematic-visual-upgrade
+    paths:
+      - "app/aihorde_test.py"
+      - ".github/workflows/aihorde-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  generate-image:
+    name: Generate SFW Cinematic Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout cinematic upgrade branch
+        uses: actions/checkout@v4
+        with:
+          ref: cinematic-visual-upgrade
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install requests Pillow
+
+      - name: Verify installed dependencies
+        run: |
+          python -c "import requests; import PIL; print('Requests:', requests.__version__); print('Pillow:', PIL.__version__); print('Dependencies OK')"
+
+      - name: Verify API secret
+        env:
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+        run: |
+          if [ -z "$AI_HORDE_API_KEY" ]; then
+            echo "ERROR: AI_HORDE_API_KEY secret is missing."
+            exit 1
+          fi
+          echo "AI Horde API secret is configured."
+
+      - name: Generate cinematic image
+        env:
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+        run: |
+          python app/aihorde_test.py
+
+      - name: Verify generated image
+        run: |
+          python -c "from pathlib import Path; from PIL import Image; p=Path('output/aihorde_test/cinematic_test.png'); assert p.exists(), 'Image missing'; im=Image.open(p); im.verify(); print('Verified image:', p, 'Size:', p.stat().st_size, 'bytes')"
+
+      - name: Upload generated image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aihorde-cinematic-test
+          path: output/aihorde_test/cinematic_test.png
+          if-no-files-found: error
+          retention-days: 7
