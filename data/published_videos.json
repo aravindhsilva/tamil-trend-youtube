@@ -33,5 +33,12 @@
     "video_id": "bLNr90MiNTs",
     "status": "uploaded",
     "privacy": "public"
+  },
+  {
+    "story_fingerprint": "f5fd4eb2f02064f0775cc8d8facc13f92dcd691677d12b5432108237f25ff7be",
+    "story_title": "Neela Nagaram",
+    "video_id": null,
+    "status": "pending",
+    "privacy": "public"
   }
 ]
