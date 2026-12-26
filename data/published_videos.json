@@ -47,5 +47,12 @@
     "video_id": "7jj9HzExv8k",
     "status": "uploaded",
     "privacy": "public"
+  },
+  {
+    "story_fingerprint": "2693f1c7c9ab8db93e228a06ce26c6c8cb0ba0f95dc044c3a48829b3c16af731",
+    "story_title": "மறைக்கப்பட்ட ரகசியம்",
+    "video_id": null,
+    "status": "pending",
+    "privacy": "public"
   }
 ]
