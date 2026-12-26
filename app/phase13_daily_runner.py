@@ -8,8 +8,8 @@ APP_DIR = ROOT / "app"
 
 sys.path.insert(0, str(APP_DIR))
 
-# Use all 20 scenes in the daily workflow.
-os.environ["SCENE_LIMIT"] = "20"
+# Use all 12 scenes in the daily workflow.
+os.environ["SCENE_LIMIT"] = "12"
 
 import phase13_cinematic_video as phase13
 
@@ -42,7 +42,7 @@ for folder in (
     folder.mkdir(parents=True, exist_ok=True)
 
 print("MAAYATHIRAI DAILY VIDEO RUNNER")
-print("Scene limit: 20")
+print("Scene limit: 12")
 print("Output:", phase13.FINAL_VIDEO)
 print("The original Phase 13 test output remains separate.")
 

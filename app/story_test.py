@@ -4,6 +4,7 @@ import json
 import time
 import re
 import sys
+import shutil
 from pathlib import Path
 
 import requests
@@ -20,7 +21,16 @@ OUTPUT_DIR = Path("output/story")
 STORY_JSON = OUTPUT_DIR / "story.json"
 STORY_TEXT = OUTPUT_DIR / "story_tamil.txt"
 
-TOTAL_SCENES = 20
+# New short-episode format
+TOTAL_SCENES = 12
+
+# Target total narration: 240–336 Tamil words.
+# Actual video duration must still be verified after rendering.
+MIN_TOTAL_NARRATION_WORDS = 240
+MAX_TOTAL_NARRATION_WORDS = 336
+
+MIN_SCENE_NARRATION_WORDS = 18
+MAX_SCENE_NARRATION_WORDS = 30
 
 MAX_MODELS_TO_TRY = 5
 MAX_GENERATION_ATTEMPTS = 2
@@ -194,20 +204,22 @@ def build_story_prompt():
     return """
 You are a professional Tamil fantasy and mystery movie writer.
 
-Create a completely original Tamil fantasy mystery movie.
+Create a completely original Tamil fantasy mystery movie
+designed for a short cinematic episode.
 
 STORY REQUIREMENTS:
 
 1. Language: Tamil.
 2. Genre: Fantasy Mystery.
-3. Total scenes: EXACTLY 20.
-4. Strong beginning, suspense, investigation, twists,
-   climax and satisfying ending.
+3. Total scenes: EXACTLY 12.
+4. Complete story with a strong beginning, suspense,
+   investigation, twist, climax and satisfying ending.
 5. Use Indian locations, architecture, culture and atmosphere.
 6. Create 2 to 4 original main characters.
 7. Maintain consistent character appearances.
 8. Do not copy existing movies, books or stories.
-9. Keep all 20 scenes logically connected.
+9. All 12 scenes must form one logically connected story.
+10. Do not leave the story unfinished or end with an artificial cliffhanger.
 
 CHARACTER REQUIREMENTS:
 
@@ -220,7 +232,7 @@ Include age, clothing, hairstyle and distinguishing features.
 
 SCENE REQUIREMENTS:
 
-Create EXACTLY 20 scenes.
+Create EXACTLY 12 scenes.
 
 Every scene MUST contain these six fields:
 
@@ -233,11 +245,15 @@ Every scene MUST contain these six fields:
 
 Tamil narration:
 - Natural spoken Tamil.
-- Target 50 to 60 Tamil words per scene.
-- Suitable for voice-over.
+- Target approximately 22 to 26 Tamil words per scene.
+- Keep narration concise and engaging.
+- Total narration target: approximately 260 to 320 Tamil words.
+- Suitable for a short 2 to 3 minute cinematic episode.
 - Do not write English narration.
 - NEVER omit narration_tamil.
 - Every scene must have its own complete narration.
+- Avoid unnecessary repetition and lengthy descriptions.
+- Move the story forward in every scene.
 
 English visual prompt:
 - Describe the actual scene visually.
@@ -296,10 +312,12 @@ Use this exact structure:
 
 FINAL CHECK:
 
-- Exactly 20 scene objects.
-- Scene numbers 1 through 20 in order.
+- Exactly 12 scene objects.
+- Scene numbers 1 through 12 in order.
 - Every scene has all six required fields.
 - narration_tamil must never be empty or missing.
+- Target 22 to 26 Tamil words per narration.
+- Total narration target approximately 260 to 320 Tamil words.
 - image_search_query must contain 2 to 4 English words.
 - Valid JSON syntax.
 - Keep the response compact enough for the output limit.
@@ -602,6 +620,24 @@ def normalize_image_query(scene, index):
 
 
 # ============================================================
+# NARRATION WORD COUNT
+# ============================================================
+
+def count_narration_words(story):
+
+    total_words = 0
+
+    for scene in story["scenes"]:
+
+        narration = scene.get("narration_tamil", "")
+
+        if isinstance(narration, str):
+            total_words += len(narration.split())
+
+    return total_words
+
+
+# ============================================================
 # REPAIR MISSING TAMIL NARRATION
 # ============================================================
 
@@ -627,8 +663,9 @@ Return ONLY valid JSON with this field:
 
 Requirements:
 - Write natural spoken Tamil.
-- Target 50 to 60 Tamil words.
-- Suitable for cinematic voice-over.
+- Target approximately 22 to 26 Tamil words.
+- Keep the narration concise.
+- Suitable for a short cinematic voice-over.
 - Continue the story logically.
 - Do not write English narration.
 - Do not include headings or explanations.
@@ -829,9 +866,39 @@ def validate_story(story):
                 f"Scene {index}: image query must use English words."
             )
 
+        narration_words = len(
+            scene["narration_tamil"].split()
+        )
+
+        if not (
+            MIN_SCENE_NARRATION_WORDS
+            <= narration_words
+            <= MAX_SCENE_NARRATION_WORDS
+        ):
+            raise ValueError(
+                f"Scene {index}: narration has {narration_words} "
+                f"words. Expected "
+                f"{MIN_SCENE_NARRATION_WORDS} to "
+                f"{MAX_SCENE_NARRATION_WORDS}."
+            )
+
+    total_narration_words = count_narration_words(story)
+
+    if not (
+        MIN_TOTAL_NARRATION_WORDS
+        <= total_narration_words
+        <= MAX_TOTAL_NARRATION_WORDS
+    ):
+        raise ValueError(
+            f"Total narration has {total_narration_words} words. "
+            f"Expected {MIN_TOTAL_NARRATION_WORDS} to "
+            f"{MAX_TOTAL_NARRATION_WORDS}."
+        )
+
     print("\nStory validation successful.")
     print("Total scenes:", len(story["scenes"]))
     print("Total characters:", len(story["characters"]))
+    print("Total narration words:", total_narration_words)
 
 
 # ============================================================
@@ -918,6 +985,53 @@ def generate_story(model):
 
 
 # ============================================================
+# BACKUP EXISTING STORY FILES
+# ============================================================
+
+def backup_existing_story():
+
+    existing_files = [
+        STORY_JSON,
+        STORY_TEXT,
+    ]
+
+    files_to_backup = [
+        path for path in existing_files
+        if path.exists()
+    ]
+
+    if not files_to_backup:
+        print("\nNo existing story files found. Backup not required.")
+        return None
+
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+
+    backup_dir = OUTPUT_DIR / "backups" / timestamp
+
+    backup_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    print("\nBacking up existing story files...")
+
+    for source in files_to_backup:
+
+        destination = backup_dir / source.name
+
+        shutil.copy2(
+            source,
+            destination
+        )
+
+        print("Backup created:", destination)
+
+    print("Existing story backup completed.")
+
+    return backup_dir
+
+
+# ============================================================
 # SAVE STORY
 # ============================================================
 
@@ -928,44 +1042,80 @@ def save_story(story):
         exist_ok=True
     )
 
-    with open(
-        STORY_JSON,
-        "w",
-        encoding="utf-8"
-    ) as file:
+    # Preserve the existing story before replacing either file.
+    backup_dir = backup_existing_story()
 
-        json.dump(
-            story,
-            file,
-            ensure_ascii=False,
-            indent=2
+    # Write to temporary files first so incomplete writes do not
+    # directly overwrite the current story files.
+    temporary_json = OUTPUT_DIR / "story.json.tmp"
+    temporary_text = OUTPUT_DIR / "story_tamil.txt.tmp"
+
+    try:
+
+        with open(
+            temporary_json,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            json.dump(
+                story,
+                file,
+                ensure_ascii=False,
+                indent=2
+            )
+
+        with open(
+            temporary_text,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            file.write(story["title"] + "\n\n")
+            file.write(story["description"] + "\n\n")
+
+            for scene in story["scenes"]:
+
+                file.write(
+                    f"SCENE {scene['scene_number']}: "
+                    f"{scene['scene_title']}\n\n"
+                )
+
+                file.write(
+                    scene["narration_tamil"] + "\n\n"
+                )
+
+                file.write("-" * 60 + "\n\n")
+
+        # Replace the existing files only after both temporary
+        # files have been written successfully.
+        os.replace(
+            temporary_json,
+            STORY_JSON
         )
 
-    with open(
-        STORY_TEXT,
-        "w",
-        encoding="utf-8"
-    ) as file:
+        os.replace(
+            temporary_text,
+            STORY_TEXT
+        )
 
-        file.write(story["title"] + "\n\n")
-        file.write(story["description"] + "\n\n")
+    finally:
 
-        for scene in story["scenes"]:
+        # Remove any leftover temporary files after an error.
+        for temporary_file in (
+            temporary_json,
+            temporary_text
+        ):
 
-            file.write(
-                f"SCENE {scene['scene_number']}: "
-                f"{scene['scene_title']}\n\n"
-            )
-
-            file.write(
-                scene["narration_tamil"] + "\n\n"
-            )
-
-            file.write("-" * 60 + "\n\n")
+            if temporary_file.exists():
+                temporary_file.unlink()
 
     print("\nStory files saved successfully.")
     print("JSON:", STORY_JSON)
     print("Tamil narration:", STORY_TEXT)
+
+    if backup_dir:
+        print("Previous story backup:", backup_dir)
 
 
 # ============================================================
@@ -983,6 +1133,7 @@ def display_summary(story):
     print("Language:", story["language"])
     print("Characters:", len(story["characters"]))
     print("Scenes:", len(story["scenes"]))
+    print("Narration words:", count_narration_words(story))
 
     print("\nIMAGE SEARCH QUERIES")
 
@@ -1003,6 +1154,12 @@ def display_summary(story):
 def main():
 
     print("Starting Tamil story generation...")
+    print("Target scene count:", TOTAL_SCENES)
+    print(
+        "Target narration words:",
+        f"{MIN_TOTAL_NARRATION_WORDS}-"
+        f"{MAX_TOTAL_NARRATION_WORDS}"
+    )
 
     if not API_KEY:
         raise RuntimeError(

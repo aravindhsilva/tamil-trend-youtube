@@ -1,5 +1,6 @@
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -41,12 +42,13 @@ AUDIO_BITRATE = "128k"
 SCENE_FADE_SECONDS = 0.35
 SCENE_TAIL_SECONDS = 0.35
 
-EXPECTED_SCENES = 20
+# New episode format: exactly 12 scenes.
+EXPECTED_SCENES = 12
 
-# Default: process all 20 scenes.
+# Default: process all 12 scenes.
 # Test workflow: set SCENE_LIMIT=2.
 # Set SCENE_LIMIT=0 to process all scenes.
-SCENE_LIMIT = int(os.getenv("SCENE_LIMIT", "20"))
+SCENE_LIMIT = int(os.getenv("SCENE_LIMIT", "12"))
 
 if SCENE_LIMIT < 0 or SCENE_LIMIT > EXPECTED_SCENES:
     raise ValueError(
@@ -54,6 +56,10 @@ if SCENE_LIMIT < 0 or SCENE_LIMIT > EXPECTED_SCENES:
     )
 
 IS_SAMPLE = 0 < SCENE_LIMIT < EXPECTED_SCENES
+
+# Full episode duration target.
+MIN_VIDEO_DURATION = 120
+MAX_VIDEO_DURATION = 180
 
 if IS_SAMPLE:
     FINAL_VIDEO = OUTPUT_DIR / "tamil_fantasy_sample.mp4"
@@ -156,11 +162,24 @@ def load_story():
     return story, scenes
 
 
+def calculate_story_fingerprint(story):
+    story_content = json.dumps(
+        story,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    return hashlib.sha256(
+        story_content.encode("utf-8")
+    ).hexdigest()
+
+
 # ============================================================
 # LOAD PHASE 11 IMAGE MANIFEST
 # ============================================================
 
-def load_image_manifest(scenes):
+def load_image_manifest(scenes, story_fingerprint):
     if not IMAGE_MANIFEST.exists():
         raise FileNotFoundError(
             f"Phase 11 manifest not found: {IMAGE_MANIFEST}"
@@ -175,11 +194,24 @@ def load_image_manifest(scenes):
     image_lookup = {}
 
     for item in manifest:
+        if not isinstance(item, dict):
+            continue
+
+        # Only use images belonging to the current story.
+        if item.get("story_fingerprint") != story_fingerprint:
+            continue
+
         scene_number = int(item.get("scene_number", 0))
         image_file = item.get("image_file")
 
         if not scene_number or not image_file:
             continue
+
+        if scene_number in image_lookup:
+            raise RuntimeError(
+                f"Duplicate image manifest entry for scene "
+                f"{scene_number}."
+            )
 
         image_path = SCENE_IMAGE_DIR / image_file
 
@@ -196,7 +228,7 @@ def load_image_manifest(scenes):
         except Exception as exc:
             raise RuntimeError(
                 f"Invalid image for scene {scene_number}: {exc}"
-            )
+            ) from exc
 
         image_lookup[scene_number] = {
             "path": image_path,
@@ -206,8 +238,8 @@ def load_image_manifest(scenes):
 
     if len(image_lookup) != EXPECTED_SCENES:
         raise RuntimeError(
-            f"Expected {EXPECTED_SCENES} images in manifest, "
-            f"found {len(image_lookup)}."
+            f"Expected {EXPECTED_SCENES} images for the current "
+            f"story, found {len(image_lookup)}."
         )
 
     for index, scene in enumerate(scenes, start=1):
@@ -386,6 +418,7 @@ def combine_video():
 
 # ============================================================
 # CREATE TAMIL SUBTITLES
+# PHASE 9 BACKUP FUNCTION - RETAINED
 # ============================================================
 
 def create_subtitles(subtitle_entries):
@@ -418,6 +451,8 @@ async def main():
 
     story, all_scenes = load_story()
 
+    story_fingerprint = calculate_story_fingerprint(story)
+
     # Select scenes only after validating the complete story.
     if SCENE_LIMIT > 0:
         scenes = all_scenes[:SCENE_LIMIT]
@@ -427,14 +462,18 @@ async def main():
     print(f"Story: {story.get('title', 'Tamil Story')}")
     print(f"Total story scenes: {len(all_scenes)}")
     print(f"Scenes selected for this run: {len(scenes)}")
+    print(f"Story fingerprint: {story_fingerprint[:16]}")
 
     if IS_SAMPLE:
         print("MODE: SAMPLE TEST")
     else:
         print("MODE: FULL PRODUCTION")
 
-    # Validate the complete image manifest.
-    image_lookup = load_image_manifest(all_scenes)
+    # Validate images belonging only to the current story.
+    image_lookup = load_image_manifest(
+        all_scenes,
+        story_fingerprint,
+    )
 
     print(f"Verified scene images: {len(image_lookup)}")
     print(f"Voice: {VOICE}")
@@ -539,13 +578,13 @@ async def main():
     combine_video()
 
     # --------------------------------------------------------
-    # Generate subtitles
+    # Generate Phase 9 subtitle backup
     # --------------------------------------------------------
 
     create_subtitles(subtitle_entries)
 
     # --------------------------------------------------------
-    # Final report
+    # Final report and duration validation
     # --------------------------------------------------------
 
     final_duration = get_audio_duration(FINAL_VIDEO)
@@ -574,22 +613,26 @@ async def main():
     print("- Alternating horizontal camera movement")
     print("- Scene fade-in and fade-out")
     print("- Tamil narration")
-    print("- Tamil subtitle file")
+    print("- Phase 9 subtitle backup retained")
 
-    if final_duration < 300:
+    if IS_SAMPLE:
         print(
-            "NOTE: Video is shorter than 5 minutes. "
-            "This is expected for a two-scene sample."
+            "Duration check: SAMPLE RUN - "
+            "full episode duration validation skipped."
         )
 
-    elif final_duration > 600:
+    elif MIN_VIDEO_DURATION <= final_duration <= MAX_VIDEO_DURATION:
         print(
-            "WARNING: Video is longer than 10 minutes. "
-            "Review narration length."
+            "Duration check: PASSED "
+            "(2-3 minutes)."
         )
 
     else:
-        print("Duration check: PASSED (5-10 minutes).")
+        raise RuntimeError(
+            f"Full episode duration is {final_duration:.1f} seconds. "
+            f"Expected {MIN_VIDEO_DURATION}-{MAX_VIDEO_DURATION} "
+            "seconds (2-3 minutes). Review narration length."
+        )
 
     print("=" * 65)
 

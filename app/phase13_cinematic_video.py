@@ -1,4 +1,5 @@
 
+import asyncio
 import os
 import sys
 import time
@@ -9,7 +10,8 @@ from pathlib import Path
 
 import requests
 
-# Use Phase 9's proven story, narration, subtitle and FFmpeg functions.
+# Use Phase 9's proven story, narration and FFmpeg functions.
+# Subtitle generation remains available in Phase 9 as a backup.
 os.environ.setdefault("SCENE_LIMIT", "2")
 
 import phase9_video as p9
@@ -43,7 +45,9 @@ API_KEY = os.environ.get("AGNES_API_KEY", "").strip()
 
 POLL_INTERVAL = 15
 GENERATION_TIMEOUT = 600
-RETRY_DELAYS = [30]
+
+# One Agnes request only. No retry.
+AGNES_REQUEST_TIMEOUT = 30
 
 WIDTH = p9.WIDTH
 HEIGHT = p9.HEIGHT
@@ -55,7 +59,7 @@ def log(message):
 
 
 def create_ai_clip(scene, scene_number, image_path, characters):
-    """Try Agnes with retries. Return MP4 path or None for FFmpeg fallback."""
+    """Try Agnes once. Return MP4 path or None for FFmpeg fallback."""
 
     if not API_KEY:
         log("Agnes API key unavailable. Using FFmpeg fallback.")
@@ -103,38 +107,29 @@ def create_ai_clip(scene, scene_number, image_path, characters):
     log(f"Attempting Agnes AI motion for scene {scene_number}...")
 
     try:
-        response = None
-
-        # Retry temporary Agnes capacity/rate-limit errors.
-        for attempt in range(len(RETRY_DELAYS) + 1):
+        # One request only. No retry or waiting period.
+        try:
             response = requests.post(
                 f"{BASE_URL}/v1/videos",
                 headers=headers,
                 json=payload,
-                timeout=90,
+                timeout=AGNES_REQUEST_TIMEOUT,
             )
 
-            if response.status_code not in (429, 503):
-                break
-
-            if attempt >= len(RETRY_DELAYS):
+            if response.status_code in (429, 503):
                 log(
-                    f"Agnes unavailable (HTTP {response.status_code}) "
-                    "after the retry. Switching to FFmpeg."
+                    f"Agnes HTTP {response.status_code}. "
+                    "Switching immediately to FFmpeg."
                 )
                 return None
 
-            delay = RETRY_DELAYS[attempt]
+            response.raise_for_status()
 
-            log(
-                f"Agnes HTTP {response.status_code}. "
-                f"Retry {attempt + 1}/{len(RETRY_DELAYS)} "
-                f"in {delay} seconds..."
-            )
+        except requests.RequestException as exc:
+            log(f"Agnes request failed: {exc}")
+            log("Switching immediately to FFmpeg.")
+            return None
 
-            time.sleep(delay)
-
-        response.raise_for_status()
         job = response.json()
 
         video_id = (
@@ -261,37 +256,46 @@ def create_ai_segment(ai_video, audio_path, output_path, audio_duration):
 
 
 def repair_subtitle_text():
-    """Repair the known UTF-8 replacement-character typo in the SRT."""
+    """Retained as a backup utility. Not called during production."""
+
     if not SUBTITLE_FILE.exists():
-        raise RuntimeError("Subtitle file is missing; cannot embed subtitles.")
+        raise RuntimeError("Subtitle file is missing; cannot repair subtitles.")
 
-    subtitle_text = SUBTITLE_FILE.read_text(encoding="utf-8-sig")
-    known_bad_word = "விசி\ufffd\ufffd்திரமான"
-    corrected_word = "விசித்திரமான"
-
-    if known_bad_word in subtitle_text:
-        subtitle_text = subtitle_text.replace(known_bad_word, corrected_word)
-        log("Corrected the known corrupted Tamil subtitle word.")
+    subtitle_text = SUBTITLE_FILE.read_text(encoding="utf-8")
 
     if "\ufffd" in subtitle_text:
-        log("WARNING: Other replacement characters remain in the SRT. Check the subtitle file.")
+        log(
+            "WARNING: Replacement characters remain in the SRT. "
+            "Check the subtitle file."
+        )
 
-    # Write a clean UTF-8 SRT without a BOM for FFmpeg/libass.
-    SUBTITLE_FILE.write_text(subtitle_text, encoding="utf-8", newline="\n")
+    SUBTITLE_FILE.write_text(
+        subtitle_text,
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 def burn_subtitles_into_video():
-    """Permanently render the SRT onto the MP4 without changing font size."""
+    """Retained for possible future subtitle reactivation."""
+
     if not FINAL_VIDEO.exists() or FINAL_VIDEO.stat().st_size < 10000:
-        raise RuntimeError("Cannot burn subtitles: final MP4 is missing or invalid.")
+        raise RuntimeError(
+            "Cannot burn subtitles: final MP4 is missing or invalid."
+        )
+
     if not SUBTITLE_FILE.exists():
-        raise RuntimeError("Cannot burn subtitles: SRT file is missing.")
+        raise RuntimeError(
+            "Cannot burn subtitles: SRT file is missing."
+        )
 
     temp_video = OUTPUT_DIR / "tamil_cinematic_test_subtitled.tmp.mp4"
     temp_video.unlink(missing_ok=True)
 
-    # FFmpeg filter syntax requires the Windows drive colon to be escaped.
-    subtitle_path = SUBTITLE_FILE.resolve().as_posix().replace(":", r"\:")
+    subtitle_path = (
+        SUBTITLE_FILE.resolve().as_posix().replace(":", r"\:")
+    )
+
     subtitle_filter = (
         f"subtitles=filename='{subtitle_path}':charenc=UTF-8:"
         "force_style='FontName=Noto Sans Tamil,Alignment=2,Outline=1,Shadow=0'"
@@ -315,9 +319,10 @@ def burn_subtitles_into_video():
 
     if not temp_video.exists() or temp_video.stat().st_size < 10000:
         temp_video.unlink(missing_ok=True)
-        raise RuntimeError("Subtitle burn-in failed; original MP4 was preserved.")
+        raise RuntimeError(
+            "Subtitle burn-in failed; original MP4 was preserved."
+        )
 
-    # Replace the original only after the subtitled MP4 passes validation.
     os.replace(temp_video, FINAL_VIDEO)
     log("Tamil subtitles are now permanently embedded in the MP4.")
 
@@ -336,20 +341,27 @@ def main():
 
     scenes = all_scenes[:scene_limit]
 
-    # Validate all source images before processing.
-    image_lookup = p9.load_image_manifest(all_scenes)
+    # Validate all source images against the current story.
+    story_fingerprint = p9.calculate_story_fingerprint(story)
+
+    image_lookup = p9.load_image_manifest(
+        all_scenes,
+        story_fingerprint,
+    )
 
     characters = story.get("characters", [])
 
     log(f"Story: {story.get('title', 'Tamil Fantasy')}")
     log(f"Scenes selected: {len(scenes)}")
     log(f"AI service configured: {'Yes' if API_KEY else 'No'}")
-    log("Agnes retry policy: 1 retry after 30 seconds, then FFmpeg fallback")
+    log(
+        "Agnes policy: One attempt, immediate FFmpeg fallback on failure"
+    )
+    log("Subtitles: DISABLED")
     log("YouTube upload: DISABLED")
     log("")
 
     concat_paths = []
-    subtitle_entries = []
     timeline = 0.0
 
     for index, scene in enumerate(scenes, start=1):
@@ -374,8 +386,12 @@ def main():
         # Generate narration once. Both video methods use this audio.
         log("Generating Tamil narration...")
 
-        import asyncio
-        asyncio.run(p9.generate_narration(narration, audio_path))
+        asyncio.run(
+            p9.generate_narration(
+                narration,
+                audio_path,
+            )
+        )
 
         audio_duration = p9.get_audio_duration(audio_path)
 
@@ -384,7 +400,7 @@ def main():
 
         log(f"Narration duration: {audio_duration:.2f} seconds")
 
-        # Attempt AI motion first.
+        # Attempt AI motion once, then use FFmpeg if unavailable.
         ai_video = create_ai_clip(
             scene,
             scene_number,
@@ -394,6 +410,7 @@ def main():
 
         if ai_video:
             log("Creating AI-motion video segment...")
+
             create_ai_segment(
                 ai_video,
                 audio_path,
@@ -402,6 +419,7 @@ def main():
             )
         else:
             log("Creating FFmpeg cinematic fallback...")
+
             p9.create_video_segment(
                 image_path=image_path,
                 audio_path=audio_path,
@@ -417,15 +435,6 @@ def main():
 
         concat_paths.append(video_path)
 
-        subtitle_entries.append(
-            (
-                scene_number,
-                timeline,
-                timeline + audio_duration,
-                narration,
-            )
-        )
-
         timeline += audio_duration + p9.SCENE_TAIL_SECONDS
 
     log("")
@@ -434,16 +443,11 @@ def main():
     p9.create_concat_file(concat_paths)
     p9.combine_video()
 
-    log("Creating Tamil subtitles...")
-    p9.create_subtitles(subtitle_entries)
-    repair_subtitle_text()
-    burn_subtitles_into_video()
+    # No SRT generation, subtitle repair or subtitle burn-in.
+    # The final MP4 contains narration and music/audio only.
 
     if not FINAL_VIDEO.exists() or FINAL_VIDEO.stat().st_size < 10000:
         raise RuntimeError("Final MP4 was not created correctly.")
-
-    if not SUBTITLE_FILE.exists():
-        raise RuntimeError("Tamil subtitle file was not created.")
 
     log("")
     log("=" * 65)
@@ -452,8 +456,8 @@ def main():
     log(f"Story: {story.get('title', '')}")
     log(f"Scenes: {len(scenes)}")
     log(f"Video: {FINAL_VIDEO}")
-    log(f"Subtitles (sidecar): {SUBTITLE_FILE}")
-    log("Subtitles: PERMANENTLY EMBEDDED IN MP4")
+    log("Subtitles: DISABLED")
+    log("Tamil narration: ENABLED")
     log("YouTube upload: NOT PERFORMED")
 
 
