@@ -1,10 +1,20 @@
-name: Maayathirai Daily Public Production
+
+name: Maayathirai Daily Production
 
 on:
   workflow_dispatch:
     inputs:
+      run_mode:
+        description: "Choose validation-only or public publishing"
+        required: true
+        type: choice
+        options:
+          - validate_only
+          - publish
+        default: validate_only
+
       approve_publication:
-        description: "Approve this public YouTube publishing run"
+        description: "Explicitly approve public YouTube publishing"
         required: true
         type: boolean
         default: false
@@ -30,42 +40,70 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
 
-      - name: Require explicit publishing authorization
+      - name: Resolve workflow mode and authorization
+        id: run_mode
         env:
           EVENT_NAME: ${{ github.event_name }}
+          RUN_MODE: ${{ inputs.run_mode }}
           MANUAL_APPROVAL: ${{ inputs.approve_publication }}
           AUTO_PUBLISH_ENABLED: ${{ vars.MAAYATHIRAI_AUTO_PUBLISH }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$MANUAL_APPROVAL" != "true" ]; then
-              echo "Public publishing requires explicit manual approval."
-              exit 1
-            fi
-          elif [ "$EVENT_NAME" = "schedule" ]; then
+          if [ "$EVENT_NAME" = "schedule" ]; then
             if [ "$AUTO_PUBLISH_ENABLED" != "true" ]; then
-              echo "Automatic publishing is not enabled yet."
+              echo "Automatic publishing is not enabled."
+              echo "Scheduled production stopped before generating anything."
               exit 1
             fi
+
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Scheduled public publishing is authorized."
+
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$RUN_MODE" = "validate_only" ]; then
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "Validation-only mode selected."
+              echo "YouTube publishing will be skipped."
+
+            elif [ "$RUN_MODE" = "publish" ]; then
+              if [ "$MANUAL_APPROVAL" != "true" ]; then
+                echo "Public publishing requires explicit approval."
+                exit 1
+              fi
+
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Manual public publishing approved."
+
+            else
+              echo "Invalid workflow mode."
+              exit 1
+            fi
+
+          else
+            echo "Unsupported workflow event."
+            exit 1
           fi
 
-          echo "Publishing authorization verified."
-
       - name: Verify publishing history
+        if: steps.run_mode.outputs.publish == 'true'
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
 
           path = Path("data/published_videos.json")
+
           if not path.is_file():
               raise SystemExit("Publishing history missing. Upload blocked.")
 
           history = json.loads(path.read_text(encoding="utf-8"))
+
           if not isinstance(history, list) or not history:
               raise SystemExit("Publishing history is empty or invalid.")
 
           if any(item.get("status") == "pending" for item in history):
-              raise SystemExit("Pending upload exists. Manual reconciliation required.")
+              raise SystemExit(
+                  "Pending upload exists. Manual reconciliation required."
+              )
 
           if not any(
               item.get("status") == "uploaded"
@@ -73,7 +111,9 @@ jobs:
               and item.get("privacy") == "public"
               for item in history
           ):
-              raise SystemExit("Existing public upload record not found.")
+              raise SystemExit(
+                  "Existing public upload record not found."
+              )
 
           print("Publishing history verified.")
           print("Existing records:", len(history))
@@ -92,18 +132,46 @@ jobs:
           sudo fc-cache -f -v
           fc-list :lang=ta family
           ffmpeg -version
+          ffprobe -version
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Generate new Tamil fantasy story
+      - name: Generate new 12-scene Tamil fantasy story
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python app/story_test.py
           test -s output/story/story.json
+
+      - name: Verify story scene count
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          story_path = Path("output/story/story.json")
+          story = json.loads(story_path.read_text(encoding="utf-8"))
+
+          scenes = story.get("scenes", [])
+
+          if len(scenes) != 12:
+              raise SystemExit(
+                  f"Expected exactly 12 scenes, found {len(scenes)}."
+              )
+
+          for index, scene in enumerate(scenes, start=1):
+              if not scene.get("narration_tamil", "").strip():
+                  raise SystemExit(
+                      f"Scene {index} has no Tamil narration."
+                  )
+
+          print("Story validation passed.")
+          print("Story:", story.get("title", ""))
+          print("Scenes:", len(scenes))
+          PY
 
       - name: Generate cinematic scene images
         env:
@@ -114,59 +182,135 @@ jobs:
           python app/scene_images.py
           test -s output/scene_images/manifest.json
 
-      - name: Create daily thumbnail
+      - name: Create current-story cinematic thumbnail
         run: |
           python app/create_daily_thumbnail.py
           test -s output/daily/maayathirai_thumbnail.jpg
 
-      - name: Render 20-scene cinematic video
-        run: |
-          python app/phase13_daily_runner.py
-          test -s output/daily/maayathirai_daily.mp4
-          test -s output/daily/maayathirai_daily.srt
-
-      - name: Validate production outputs
+      - name: Validate thumbnail
         run: |
           python - <<'PY'
-          import json
           from pathlib import Path
           from PIL import Image
 
-          story = json.loads(Path("output/story/story.json").read_text(encoding="utf-8"))
-          if len(story.get("scenes", [])) != 20:
-              raise SystemExit("Story must contain exactly 20 scenes.")
-
-          manifest = json.loads(Path("output/scene_images/manifest.json").read_text(encoding="utf-8"))
-          if len(manifest) != 20:
-              raise SystemExit("Exactly 20 scene images are required.")
-
-          for item in manifest:
-              image_path = Path("output/scene_images") / item["image_file"]
-              if not image_path.is_file():
-                  raise SystemExit(f"Missing scene image: {image_path}")
-              with Image.open(image_path) as image:
-                  image.verify()
-
-          video = Path("output/daily/maayathirai_daily.mp4")
-          if video.stat().st_size < 100000:
-              raise SystemExit("Rendered video is unexpectedly small.")
-
           thumbnail = Path("output/daily/maayathirai_thumbnail.jpg")
+
           with Image.open(thumbnail) as image:
+              image.verify()
+
+          with Image.open(thumbnail) as image:
+              if image.size != (1280, 720):
+                  raise SystemExit(
+                      f"Invalid thumbnail dimensions: {image.size}"
+                  )
+
+              if image.format != "JPEG":
+                  raise SystemExit("Thumbnail must be JPEG.")
+
+          print("Thumbnail verified: 1280x720 JPEG.")
+          PY
+
+      - name: Render 12-scene cinematic video
+        run: |
+          python app/phase13_daily_runner.py
+          test -s output/daily/maayathirai_daily.mp4
+
+      - name: Validate final production outputs
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          from PIL import Image
+
+          story_path = Path("output/story/story.json")
+          manifest_path = Path("output/scene_images/manifest.json")
+          video_path = Path("output/daily/maayathirai_daily.mp4")
+          thumbnail_path = Path("output/daily/maayathirai_thumbnail.jpg")
+
+          story = json.loads(
+              story_path.read_text(encoding="utf-8")
+          )
+
+          if len(story.get("scenes", [])) != 12:
+              raise SystemExit("Story must contain exactly 12 scenes.")
+
+          if not manifest_path.is_file():
+              raise SystemExit("Scene image manifest is missing.")
+
+          manifest = json.loads(
+              manifest_path.read_text(encoding="utf-8")
+          )
+
+          if not isinstance(manifest, list):
+              raise SystemExit("Scene image manifest is invalid.")
+
+          if not video_path.is_file() or video_path.stat().st_size < 100000:
+              raise SystemExit("Rendered video is missing or too small.")
+
+          result = subprocess.run(
+              [
+                  "ffprobe",
+                  "-v", "error",
+                  "-show_entries",
+                  "format=duration:stream=codec_type",
+                  "-of", "json",
+                  str(video_path),
+              ],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+
+          metadata = json.loads(result.stdout)
+          duration = float(metadata["format"]["duration"])
+
+          stream_types = [
+              stream.get("codec_type")
+              for stream in metadata.get("streams", [])
+          ]
+
+          if "video" not in stream_types:
+              raise SystemExit("Final MP4 has no video stream.")
+
+          if "audio" not in stream_types:
+              raise SystemExit("Final MP4 has no audio stream.")
+
+          if "subtitle" in stream_types:
+              raise SystemExit(
+                  "Subtitle stream found. Video must be subtitle-free."
+              )
+
+          if not 120 <= duration <= 180:
+              raise SystemExit(
+                  f"Video duration must be 120–180 seconds; "
+                  f"found {duration:.2f} seconds."
+              )
+
+          with Image.open(thumbnail_path) as image:
               if image.size != (1280, 720):
                   raise SystemExit("Thumbnail must be 1280x720.")
 
           print("All production outputs validated.")
-          print("Video size:", video.stat().st_size)
+          print("Story:", story.get("title", ""))
+          print("Scenes:", len(story["scenes"]))
+          print("Manifest entries:", len(manifest))
+          print(f"Video duration: {duration:.2f} seconds")
+          print("Subtitle stream: none")
+          print("Video size:", video_path.stat().st_size)
+          print("Thumbnail: 1280x720")
           PY
 
       - name: Reserve story against duplicate publishing
+        if: steps.run_mode.outputs.publish == 'true'
         env:
           YOUTUBE_PRIVACY: public
         run: |
           python app/youtube_daily_publish.py reserve
 
       - name: Commit pending reservation before upload
+        if: steps.run_mode.outputs.publish == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -175,6 +319,7 @@ jobs:
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Publish publicly to verified YouTube channel
+        if: steps.run_mode.outputs.publish == 'true'
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -186,8 +331,15 @@ jobs:
           python app/youtube_daily_publish.py publish-reserved
 
       - name: Commit successful publishing history
-        if: success()
+        if: steps.run_mode.outputs.publish == 'true' && success()
         run: |
           git add data/published_videos.json
           git commit -m "Record Maayathirai public video upload"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Validation-only completion
+        if: steps.run_mode.outputs.publish == 'false' && success()
+        run: |
+          echo "Production validation completed successfully."
+          echo "No publishing reservation was created."
+          echo "No YouTube upload was performed."

@@ -17,6 +17,8 @@ from googleapiclient.http import MediaFileUpload
 
 EXPECTED_CHANNEL_ID = "UCB2NefdLfgoOWmjB96P2U3A"
 
+EXPECTED_SCENES = 12
+
 VIDEO_PATH = Path("output/phase13/tamil_cinematic_test.mp4")
 STORY_PATH = Path("output/story/story.json")
 TOKEN_PATH = Path("output/phase13/youtube_oauth_token.json")
@@ -57,13 +59,22 @@ def load_story():
     if not story["title"].strip():
         raise ValueError("Story title is empty.")
 
-    if not isinstance(story.get("scenes"), list):
+    scenes = story.get("scenes")
+
+    if not isinstance(scenes, list):
         raise ValueError("Story scenes are missing.")
 
-    if len(story["scenes"]) != 20:
+    if len(scenes) != EXPECTED_SCENES:
         raise ValueError(
-            f"Expected 20 scenes, got {len(story['scenes'])}."
+            f"Expected {EXPECTED_SCENES} scenes, "
+            f"got {len(scenes)}."
         )
+
+    for index, scene in enumerate(scenes, start=1):
+        if not isinstance(scene, dict):
+            raise ValueError(
+                f"Scene {index} must be a JSON object."
+            )
 
     return story
 
@@ -97,6 +108,12 @@ def load_history():
         raise ValueError(
             "Publishing history must be a JSON array."
         )
+
+    for index, entry in enumerate(history):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Invalid publishing history entry at index {index}."
+            )
 
     return history
 
@@ -243,7 +260,6 @@ def build_video_metadata(story):
         f"{story_title} | தமிழ் Fantasy Adventure | {CHANNEL_NAME}"
     )
 
-    # YouTube video title limit
     title = title[:100]
 
     story_description = str(
@@ -254,7 +270,7 @@ def build_video_metadata(story):
 
 {story_description}
 
-✨ 20 காட்சிகள் கொண்ட தமிழ் Fantasy Adventure.
+✨ 12 காட்சிகள் கொண்ட தமிழ் Fantasy Adventure.
 🎬 ஒவ்வொரு கதையும் தனித்துவமான கற்பனை உலகம்.
 🎧 தமிழ் கதை சொல்லல் மற்றும் ஒலியமைப்பு.
 
@@ -331,6 +347,17 @@ def upload_video():
             f"Video not found: {VIDEO_PATH}"
         )
 
+    if VIDEO_PATH.stat().st_size < 10000:
+        raise RuntimeError(
+            "Video file is unexpectedly small."
+        )
+
+    if not THUMBNAIL_PATH.is_file():
+        raise FileNotFoundError(
+            f"Thumbnail not found: {THUMBNAIL_PATH}. "
+            "Upload blocked before video publication."
+        )
+
     story = load_story()
 
     fingerprint = calculate_story_fingerprint(story)
@@ -352,13 +379,12 @@ def upload_video():
         )
 
     print("Story:", story["title"])
+    print("Scenes:", len(story["scenes"]))
     print("Privacy:", privacy.upper())
     print("Authenticating YouTube channel...")
 
     youtube = authenticate()
 
-    # Save a pending record before starting the upload.
-    # A retry will be blocked if the upload outcome is uncertain.
     history_entry = {
         "story_fingerprint": fingerprint,
         "story_title": story["title"],
@@ -421,7 +447,6 @@ def upload_video():
             "Publishing history remains pending."
         )
 
-    # Record video ID immediately after successful upload.
     history_entry["video_id"] = video_id
     history_entry["status"] = "uploaded"
 
@@ -437,7 +462,6 @@ def upload_video():
     print("Video URL:", video_url)
     print("Privacy:", privacy.upper())
 
-    # Thumbnail errors must never cause another video upload.
     upload_thumbnail(youtube, video_id)
 
     print("YOUTUBE PUBLISHING PROCESS COMPLETED")

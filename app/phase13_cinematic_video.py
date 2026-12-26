@@ -11,7 +11,7 @@ from pathlib import Path
 import requests
 
 # Use Phase 9's proven story, narration and FFmpeg functions.
-# Subtitle generation remains available in Phase 9 as a backup.
+# Subtitle generation remains disabled in this production flow.
 os.environ.setdefault("SCENE_LIMIT", "2")
 
 import phase9_video as p9
@@ -25,7 +25,11 @@ VIDEO_DIR = OUTPUT_DIR / "segments"
 AI_DIR = OUTPUT_DIR / "ai_scenes"
 
 FINAL_VIDEO = OUTPUT_DIR / "tamil_cinematic_test.mp4"
+
+# Retained for compatibility with the daily runner.
+# No SRT file is generated or used by this script.
 SUBTITLE_FILE = OUTPUT_DIR / "tamil_cinematic_test.srt"
+
 CONCAT_FILE = OUTPUT_DIR / "segments.txt"
 
 for folder in [OUTPUT_DIR, AUDIO_DIR, VIDEO_DIR, AI_DIR]:
@@ -53,9 +57,85 @@ WIDTH = p9.WIDTH
 HEIGHT = p9.HEIGHT
 FPS = p9.FPS
 
+EXPECTED_SCENES = 12
+MIN_PRODUCTION_DURATION = 120
+MAX_PRODUCTION_DURATION = 180
+
 
 def log(message):
     print(message, flush=True)
+
+
+def validate_final_video(video_path, scene_count):
+    """Validate duration, video/audio streams and absence of subtitles."""
+
+    if not video_path.exists() or video_path.stat().st_size < 10000:
+        raise RuntimeError("Final MP4 is missing or unexpectedly small.")
+
+    command = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration:stream=codec_type",
+        "-of", "json",
+        str(video_path),
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        metadata = json.loads(result.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Unable to inspect final MP4 with ffprobe: {exc}"
+        ) from exc
+
+    try:
+        duration = float(metadata["format"]["duration"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Unable to determine final MP4 duration."
+        ) from exc
+
+    stream_types = [
+        stream.get("codec_type")
+        for stream in metadata.get("streams", [])
+    ]
+
+    if "video" not in stream_types:
+        raise RuntimeError("Final MP4 has no video stream.")
+
+    if "audio" not in stream_types:
+        raise RuntimeError("Final MP4 has no audio stream.")
+
+    if "subtitle" in stream_types:
+        raise RuntimeError(
+            "Subtitle stream detected in final MP4. "
+            "Production video must be subtitle-free."
+        )
+
+    log(f"Final video duration: {duration:.2f} seconds")
+    log("Video stream: verified")
+    log("Audio stream: verified")
+    log("Subtitle stream: none")
+
+    # Apply the 2–3 minute rule to the complete 12-scene production.
+    # Shorter local test runs are not subject to this duration check.
+    if scene_count == EXPECTED_SCENES:
+        if not (
+            MIN_PRODUCTION_DURATION
+            <= duration
+            <= MAX_PRODUCTION_DURATION
+        ):
+            raise RuntimeError(
+                "Production video duration is outside the approved "
+                f"120–180 second range: {duration:.2f} seconds."
+            )
+
+    log("Final MP4 validation passed.")
 
 
 def create_ai_clip(scene, scene_number, image_path, characters):
@@ -255,81 +335,9 @@ def create_ai_segment(ai_video, audio_path, output_path, audio_duration):
     p9.run_command(command)
 
 
-def repair_subtitle_text():
-    """Retained as a backup utility. Not called during production."""
-
-    if not SUBTITLE_FILE.exists():
-        raise RuntimeError("Subtitle file is missing; cannot repair subtitles.")
-
-    subtitle_text = SUBTITLE_FILE.read_text(encoding="utf-8")
-
-    if "\ufffd" in subtitle_text:
-        log(
-            "WARNING: Replacement characters remain in the SRT. "
-            "Check the subtitle file."
-        )
-
-    SUBTITLE_FILE.write_text(
-        subtitle_text,
-        encoding="utf-8",
-        newline="\n",
-    )
-
-
-def burn_subtitles_into_video():
-    """Retained for possible future subtitle reactivation."""
-
-    if not FINAL_VIDEO.exists() or FINAL_VIDEO.stat().st_size < 10000:
-        raise RuntimeError(
-            "Cannot burn subtitles: final MP4 is missing or invalid."
-        )
-
-    if not SUBTITLE_FILE.exists():
-        raise RuntimeError(
-            "Cannot burn subtitles: SRT file is missing."
-        )
-
-    temp_video = OUTPUT_DIR / "tamil_cinematic_test_subtitled.tmp.mp4"
-    temp_video.unlink(missing_ok=True)
-
-    subtitle_path = (
-        SUBTITLE_FILE.resolve().as_posix().replace(":", r"\:")
-    )
-
-    subtitle_filter = (
-        f"subtitles=filename='{subtitle_path}':charenc=UTF-8:"
-        "force_style='FontName=Noto Sans Tamil,Alignment=2,Outline=1,Shadow=0'"
-    )
-
-    command = [
-        "ffmpeg", "-y",
-        "-i", str(FINAL_VIDEO),
-        "-vf", subtitle_filter,
-        "-c:v", "libx264",
-        "-preset", p9.VIDEO_PRESET,
-        "-crf", str(p9.VIDEO_CRF),
-        "-pix_fmt", "yuv420p",
-        "-c:a", "copy",
-        "-movflags", "+faststart",
-        str(temp_video),
-    ]
-
-    log("Embedding Tamil subtitles permanently (font size unchanged)...")
-    p9.run_command(command)
-
-    if not temp_video.exists() or temp_video.stat().st_size < 10000:
-        temp_video.unlink(missing_ok=True)
-        raise RuntimeError(
-            "Subtitle burn-in failed; original MP4 was preserved."
-        )
-
-    os.replace(temp_video, FINAL_VIDEO)
-    log("Tamil subtitles are now permanently embedded in the MP4.")
-
-
 def main():
     log("=" * 65)
-    log("PHASE 13 - HYBRID CINEMATIC VIDEO TEST")
+    log("PHASE 13 - HYBRID CINEMATIC VIDEO")
     log("=" * 65)
 
     story, all_scenes = p9.load_story()
@@ -340,6 +348,11 @@ def main():
         raise RuntimeError("Invalid SCENE_LIMIT.")
 
     scenes = all_scenes[:scene_limit]
+
+    if scene_limit == EXPECTED_SCENES and len(scenes) != EXPECTED_SCENES:
+        raise RuntimeError(
+            f"Production requires exactly {EXPECTED_SCENES} scenes."
+        )
 
     # Validate all source images against the current story.
     story_fingerprint = p9.calculate_story_fingerprint(story)
@@ -358,11 +371,11 @@ def main():
         "Agnes policy: One attempt, immediate FFmpeg fallback on failure"
     )
     log("Subtitles: DISABLED")
+    log("Tamil narration: ENABLED")
     log("YouTube upload: DISABLED")
     log("")
 
     concat_paths = []
-    timeline = 0.0
 
     for index, scene in enumerate(scenes, start=1):
         scene_number = int(scene.get("scene_number", index))
@@ -435,8 +448,6 @@ def main():
 
         concat_paths.append(video_path)
 
-        timeline += audio_duration + p9.SCENE_TAIL_SECONDS
-
     log("")
     log("Combining scene videos...")
 
@@ -444,14 +455,12 @@ def main():
     p9.combine_video()
 
     # No SRT generation, subtitle repair or subtitle burn-in.
-    # The final MP4 contains narration and music/audio only.
-
-    if not FINAL_VIDEO.exists() or FINAL_VIDEO.stat().st_size < 10000:
-        raise RuntimeError("Final MP4 was not created correctly.")
+    # Validate the actual final MP4 before it can be used downstream.
+    validate_final_video(FINAL_VIDEO, len(scenes))
 
     log("")
     log("=" * 65)
-    log("PHASE 13 TEST COMPLETE")
+    log("PHASE 13 VIDEO COMPLETE")
     log("=" * 65)
     log(f"Story: {story.get('title', '')}")
     log(f"Scenes: {len(scenes)}")
