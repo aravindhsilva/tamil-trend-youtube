@@ -75,5 +75,12 @@
     "video_id": "TNh49qv161A",
     "status": "uploaded",
     "privacy": "public"
+  },
+  {
+    "story_fingerprint": "8d9f4d4009f00f188cff450590ea68e7fde56f1d24e18158bc48088f22ea35bc",
+    "story_title": "Kaala Kannadi",
+    "video_id": null,
+    "status": "pending",
+    "privacy": "public"
   }
 ]
